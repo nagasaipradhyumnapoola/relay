@@ -102,16 +102,15 @@ Deploy Relay on any Windows 10 or 11 system (64-bit):
 
 | Package | Size | Description | Download |
 |---|---|---|---|
-| **1-Click Setup** | **8.4 MB** | Full Windows installer (`Relay-Setup.exe`). Automatic start menu shortcuts and system tray integration. | [Download Setup.exe](downloads/Relay-Setup.exe) |
-| **Standalone Executable** | **16.9 MB** | Single standalone binary (`relay.exe`). No installation needed. | [Download relay.exe](downloads/relay.exe) |
-| **Portable ZIP** | **33.3 MB** | Portable package containing executable and dependencies. | [Download ZIP](downloads/relay-windows-x64.zip) |
+| **1-Click Setup** | Includes offline models | Full Windows x64 installer, including app runtime, offline voice and speech recognition. Creates Desktop and Start menu shortcuts. | [Relay-Setup.exe](https://github.com/nagasaipradhyumnapoola/relay/releases/latest/download/Relay-Setup.exe) |
+| **Portable ZIP** | Includes offline models | Full portable app and dependencies. Extract before running the executable. | [relay-windows-x64.zip](https://github.com/nagasaipradhyumnapoola/relay/releases/latest/download/relay-windows-x64.zip) |
 
 ### Development Setup (From Source)
 
 ```bash
 # Clone the repository
 git clone https://github.com/nagasaipradhyumnapoola/relay.git
-cd relay/app
+cd relay
 
 # Create virtual environment with uv or python
 uv venv

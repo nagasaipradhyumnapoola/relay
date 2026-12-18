@@ -28,25 +28,25 @@
   ],
   "routes": [
     {
+      "src": "/(?:frontend/)?(?:downloads/)?(?:Relay-Setup\\.exe|relay\\.exe)",
+      "status": 302,
+      "headers": {
+        "Location": "https://github.com/nagasaipradhyumnapoola/relay/releases/latest/download/Relay-Setup.exe"
+      }
+    },
+    {
+      "src": "/(?:frontend/)?(?:downloads/)?(?:relay-windows-x64\\.zip|Relay-v0\\.3\\.3-Windows-x64\\.zip)",
+      "status": 302,
+      "headers": {
+        "Location": "https://github.com/nagasaipradhyumnapoola/relay/releases/latest/download/relay-windows-x64.zip"
+      }
+    },
+    {
       "src": "/downloads/(.*)",
       "headers": {
         "Content-Disposition": "attachment"
       },
       "dest": "/downloads/$1"
-    },
-    {
-      "src": "/Relay-Setup.exe",
-      "headers": {
-        "Content-Disposition": "attachment"
-      },
-      "dest": "/downloads/Relay-Setup.exe"
-    },
-    {
-      "src": "/relay.exe",
-      "headers": {
-        "Content-Disposition": "attachment"
-      },
-      "dest": "/downloads/Relay-Setup.exe"
     },
     {
       "handle": "filesystem"
