@@ -93,6 +93,7 @@ class Router:
         temperature: float = 0.3,
         cancel: threading.Event | None = None,
         allow_hedging: bool = True,
+        response_format: dict | None = None,
     ) -> Iterator[str]:
         routes = self.ordered()
         if not routes:
@@ -104,7 +105,7 @@ class Router:
 
         # Privacy protection (Point 62): never hedge/broadcast screen text to multiple providers concurrently
         has_screen = any("<untrusted_screen_content>" in str(m.get("content", "")) for m in messages)
-        if has_screen:
+        if has_screen or any(isinstance(m.get("content"), list) or "untrusted_observation" in str(m.get("content", "")) for m in messages):
             allow_hedging = False
 
         by_name = {r.name: r for r in routes}
@@ -112,7 +113,7 @@ class Router:
         def run(route: Route, ev: threading.Event) -> None:
             try:
                 for delta in self.client.stream_chat(
-                    route, messages, max_tokens, temperature, cancel=ev
+                    route, messages, max_tokens, temperature, cancel=ev, **({"response_format": response_format} if response_format else {})
                 ):
                     events.put(("delta", route.name, delta, time.monotonic()))
                 events.put(("done", route.name, None, time.monotonic()))
@@ -204,3 +205,4 @@ class Router:
             for name in list(cancels):
                 if name not in ended and not cancels[name].is_set():
                     stop(name)
+

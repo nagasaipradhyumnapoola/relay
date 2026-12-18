@@ -30,10 +30,19 @@
 
 ---
 
-## v0.4 — Adaptive computer tasks and accessibility
+## v0.5 — No-configuration AI and focused accessibility
+
+- The Windows installer bundles speech and the Apache-2.0 Qwen3-VL 2B local vision-language model with the llama.cpp CPU runtime. No account, personal key, or model download is needed to start. First AI requests may be slower while the model loads.
+- Relay starts automatically after installation. Use the small gear in the floating palette only if you want to select an external AI provider and enter a key; keys are kept in the Windows DPAPI vault.
+- Say **"turn off visually impaired mode"** to stop automatic screen narration and cancel current screen reading. Normal requested voice responses and safety prompts remain available. Switching foreground windows or active documents invalidates stale reading and references.
+- Visual inspection uses a fresh foreground-window screenshot only with the bundled local model. OCR-only interactions require the user's explicit confirmation. Cloud providers are optional and require screen-context permission for adaptive tasks.
+- The free installer is unsigned. Windows may display a publisher/reputation warning or block unsigned software under managed security policies. No trusted publisher verification is claimed.
+- Real-world automation success, blind-user usability and latency have not yet been independently benchmarked. The small offline model does not guarantee arbitrary computer-task completion.
+
+## Adaptive computer tasks and accessibility
 
 - Say **"turn on visually impaired mode"** or use the floating palette toggle. Guided narration announces relevant screen, focus and dialog changes.
-- Say **"automate [goal]"** for adaptive tasks. The optional AI route must be configured and you must explicitly permit its limited screen context. Relay re-observes each action and pauses when a result is uncertain rather than claiming it succeeded.
+- Say **"automate [goal]"** for adaptive tasks. The bundled local model is the default; only optional external providers require key configuration and explicit permission for limited screen context. Relay re-observes each action and pauses when a result is uncertain rather than claiming it succeeded.
 - Say **"pause"**, **"resume computer task"**, **"computer task status"**, **"change computer task to [new goal]"**, or **"cancel computer task"**.
 - Say **"continue workflow"** to continue a multi-step voice workflow after a confirmation or capture prompt. Built-in voice commands still work offline.
 - See the [frontier research, architecture and remaining gaps](docs/FRONTIER_AGENT_RESEARCH.md). Relay does not yet have measured Skydive/OSWorld parity.
@@ -42,7 +51,7 @@
 
 **Relay** transforms Windows into an accessible, voice-driven operating system. It combines local speech recognition, real-time semantic desktop perception, deterministic planning, and LLM reasoning to operate software on your computer hands-free.
 
-Unlike cloud agents that guess screen state from delayed, low-resolution screenshots, Relay perceives the Windows desktop through **Windows UI Automation (UIA) accessibility trees** and direct process hooks. It inspects genuine controls, input boxes, document text, and focus states with zero hallucination.
+Unlike cloud agents that guess screen state from delayed, low-resolution screenshots, Relay perceives the Windows desktop through **Windows UI Automation (UIA) accessibility trees** and direct process hooks. It inspects genuine controls, input boxes, document text, and focus states to reduce grounding errors; uncertain observations can still occur.
 
 ```
 You Speak (Local Whisper / Online STT)
@@ -104,13 +113,13 @@ Relay includes a native, zero-exposure credential manager for hands-free login:
 
 ## Quick Start & Downloads
 
-Deploy Relay on any Windows 10 or 11 system (64-bit):
+Deploy Relay on a compatible Windows 10 or 11 x64 system, with sufficient memory and disk space for the bundled models:
 
 ### Pre-Built Packages
 
 | Package | Size | Description | Download |
 |---|---|---|---|
-| **1-Click Setup** | Includes offline models | Full Windows x64 installer, including app runtime, offline voice and speech recognition. Creates Desktop and Start menu shortcuts. | [Relay-Setup.exe](https://github.com/nagasaipradhyumnapoola/relay/releases/latest/download/Relay-Setup.exe) |
+| **1-Click Setup** | Includes offline models | Full Windows x64 installer, including offline speech, local AI model and runtime. Creates Desktop and Start menu shortcuts and starts Relay. | [Relay-Setup.exe](https://github.com/nagasaipradhyumnapoola/relay/releases/latest/download/Relay-Setup.exe) |
 | **Portable ZIP** | Includes offline models | Full portable app and dependencies. Extract before running the executable. | [relay-windows-x64.zip](https://github.com/nagasaipradhyumnapoola/relay/releases/latest/download/relay-windows-x64.zip) |
 
 ### Development Setup (From Source)

@@ -211,6 +211,7 @@ def _main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="relay", description="RELAY accessibility assistant")
     p.add_argument("--version", action="version", version=f"relay {__version__}")
     p.add_argument("--selftest", action="store_true", help="verify core wiring and exit")
+    p.add_argument("--local-ai-selftest", action="store_true", help="test bundled offline multimodal model")
     p.add_argument(
         "--voice-selftest",
         action="store_true",
@@ -337,6 +338,9 @@ def _main(argv: list[str] | None = None) -> int:
 
         handle_update_command(speak_cb=print)
         return 0
+    if args.local_ai_selftest:
+        from relay.llm.selftest import selftest
+        return selftest()
     if args.selftest:
         return _selftest()
     if args.voice_selftest:
@@ -459,3 +463,4 @@ def _main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

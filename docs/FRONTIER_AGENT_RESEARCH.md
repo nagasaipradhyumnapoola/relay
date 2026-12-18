@@ -1,6 +1,6 @@
-# Relay 0.4: frontier computer-agent research and architecture
+# Relay 0.4–0.5: frontier computer-agent research and architecture
 
-Research checkpoint: 18 December 2026. The comparison is architectural, not a claim of equal task-success rates. Relay has not been evaluated on OSWorld or Windows Agent Arena.
+Research checkpoint: 18 December 2026; implementation update: 19 December 2026. The comparison is architectural, not a claim of equal task-success rates. Relay has not been evaluated on OSWorld or Windows Agent Arena.
 
 ## Market frontier and gaps
 
@@ -42,14 +42,22 @@ Measure completion rate, error rate, false-completion rate, number of unsafe att
 
 ## Implementation
 
-Two paths coexist. The original deterministic voice commands and ordered workflows run locally; unknown imperative goals and explicit "automate ..." requests can use the configured AI route following spoken opt-in.
+### v0.5 implementation update
+
+The Windows package now targets zero configuration: the pinned Qwen3-VL 2B Instruct model, vision projector and llama.cpp CPU runtime are bundled alongside the existing offline speech models. See [Qwen's model repository](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF) and [llama.cpp](https://github.com/ggml-org/llama.cpp). The runtime binds to loopback and uses a random per-process credential. No personal API key is required; optional external providers are configured in a small settings dialog and route separately. This is a small offline model, not a streaming frontier model.
+
+Automatic narration is now gated by visually impaired mode. Disabling it immediately invalidates active reads and interrupts queued speech. Reading references are bound to the current foreground window/document; switching tabs or windows discards stale content. Fresh foreground screenshot inference is restricted to the owned local runtime, and OCR-derived click proposals still need explicit approval.
+
+There are regression tests for mode-off, stale reading, local-only visual context, optional settings, and loopback runtime behavior. The Windows release workflow gates publishing on extracted offline speech and local AI text/vision smoke tests.
+
+Two paths coexist. The original deterministic voice commands and ordered workflows run locally; unknown imperative goals and explicit "automate ..." requests can use the bundled AI route. An external provider requires explicit spoken screen-context consent.
 
 1. Capture a fresh, versioned foreground UI Automation observation.
 2. Rank task-relevant visible controls and project bounded labels/roles/states into per-observation IDs. When UIA is sparse, use local OCR for additional clues.
 3. Give the model only the goal, projected context, changed labels, and recent action receipts. The model must return exactly one JSON action.
 4. Validate the action schema, current control ID, foreground window, protected-field restrictions and permission engine. Re-observe immediately prior to acting. Autonomous UIA invokes require exact bounds/name/role and do not fall back to arbitrary coordinates.
 5. Use deterministic native APIs for installed-app launching/switching, authorized searches and save-as; otherwise use the grounded UIA/keyboard layer. Uncertain, sensitive, ambiguous or modal steps pause for human action rather than blindly retry.
-6. Poll a fresh observation and distinguish verified expected effects from generic observed changes and unverified outcomes. Announce deltas. Only report model-declared completion with current UIA evidence; it is not independent proof of the overall goal.
+6. Poll a fresh observation and distinguish verified expected effects from generic observed changes and unverified outcomes. Announce deltas only while visually impaired mode is on. Only report model-declared completion with current UIA evidence; it is not independent proof of the overall goal.
 7. Pause/cancel/redirect by voice; continue from a newly observed screen. Ordered workflows keep their remaining steps in RAM after a confirmation/capture instead of forcing the user to restate them.
 
 Limits: 30 attempts per task; a 180-second execution target per run, checked between model calls/actions; two repeated waits/invalid proposals and unchanged repeated actions stop. Network/OS operations in flight may take their own timeout. No persistent task credentials or unattended background task queue.
@@ -59,17 +67,17 @@ Limits: 30 attempts per task; a 180-second execution target per run, checked bet
 - "Turn on visually impaired mode" (or "blind mode on") enables guided narration and ambient screen/dialog/focus updates.
 - "Turn off visually impaired mode" disables ambient narration while retaining all normal voice commands and safety prompts.
 - The floating palette includes the same persistent toggle.
-- "Automate open Notepad, create a new document and write a meeting agenda" starts adaptive planning after permission. Completion depends on model route and observable controls.
+- "Automate open Notepad, create a new document and write a meeting agenda" starts adaptive planning locally, or after consent if an external provider is selected. Completion depends on model route and observable controls.
 - "Computer task status", "pause", "resume computer task", "change computer task to ...", "cancel computer task".
 - "Continue workflow" resumes saved deterministic steps. An uncertain preceding result explicitly requires a confirmation phrase.
 - "Disable computer assistance" revokes the optional screen-context permission; local voice commands still work.
 
-Privacy and safety: no raw screenshots, clipboard, arbitrary notes, credential fields, or UIA field values are sent by the adaptive agent. Limited user goal, app/window and visible label context do go to the configured provider and can contain personal information despite heuristic redaction. Use only with consent and a trusted provider. Screen labels are untrusted, and safety gates are deterministic. Dialogs, high-impact actions and OCR-only clicks require user control. This is not a security isolation boundary for untrusted apps; test with a non-sensitive Windows profile.
+Privacy and safety: no raw screenshots are sent to external providers by the adaptive agent; foreground-only images may be processed by the bundled local model. Clipboard, arbitrary notes, credential fields and UIA field values are not part of its external screen context. Limited user goal, app/window and visible label context do go to the configured provider and can contain personal information despite heuristic redaction. Use only with consent and a trusted provider. Screen labels are untrusted, and safety gates are deterministic. Dialogs, high-impact actions and OCR-only clicks require user control. This is not a security isolation boundary for untrusted apps; test with a non-sensitive Windows profile.
 
 ## Remaining frontier milestones
 
 1. **Live evaluation**: exercise WAA-style Windows tasks with independent file/content assertions (Notepad, File Explorer, Edge, Word/Calc, Settings); track completion, false success, grounding errors, actions/minute, time-to-first-action, missed delta and spoken interruption latency. Add adversarial page instructions, duplicate controls, changing focus, dialogs, NVDA and low-vision user studies.
-2. **Hybrid visual grounding**: local VLM proposals tied to fresh screenshot regions, UIA cross-check, calibrated confidence; explicit approval for visually inferred uncertain actions. Add app-specific DOM/API adapters for browser and office files.
+2. **Hybrid visual grounding**: extend the initial foreground-only local VLM inspection to region-grounded proposals, UIA cross-check and calibrated confidence; retain explicit approval for uncertain actions. Add app-specific DOM/API adapters for browser and office files.
 3. **Streaming interaction**: adaptive capture rate, change-based frame encoding, incremental perception, low-latency streaming multimodal inference and concurrent barge-in. Measure actual end-to-end latency on typical Windows laptops.
 4. **Long-horizon reliability**: persisted non-sensitive checkpoints, independently verifiable goal predicates, environment rollback/recovery, app-specific workflow recipes and optional isolated workspace. Avoid speculative state-changing actions.
 5. **Accessible acceptance**: real screen reader compatibility, keyboard-accessible settings, voice onboarding and consent, hearing/speech accommodations, screen-reader-aware interruption, risk review with actual blind users.

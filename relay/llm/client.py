@@ -136,6 +136,7 @@ class LLMClient:
         max_tokens: int = 300,
         temperature: float = 0.3,
         cancel: threading.Event | None = None,
+        response_format: dict | None = None,
     ) -> Iterator[str]:
         """Yield text deltas as the model produces them."""
         conn = self._conn(route)
@@ -146,6 +147,7 @@ class LLMClient:
                 "stream": True,
                 "max_tokens": max_tokens,
                 "temperature": temperature,
+                **({"response_format": response_format} if response_format else {}),
             }
         )
         conn.lock.acquire()

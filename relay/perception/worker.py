@@ -273,6 +273,9 @@ class UIAWorker:
 
             try:
                 hwnd = user32.GetForegroundWindow()
+                buf = ctypes.create_unicode_buffer(512)
+                user32.GetWindowTextW(hwnd, buf, len(buf))
+                hwnd = (hwnd, buf.value)
             except Exception:
                 continue
             if hwnd != last_hwnd:

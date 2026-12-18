@@ -87,7 +87,7 @@ class Reader:
         self.pos = 0  # index of the part being / to be read
         self.reading = False  # say-all in progress
         self._gen = 0
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     @property
     def has_content(self) -> bool:
@@ -138,8 +138,11 @@ class Reader:
                 self._say("End of the text.")
             self._on_event("reading.end", {})
             return
-        self._on_event("reading.part", {"index": idx + 1, "of": len(self.parts)})
-        self._speak_part(text, lambda completed, g=gen, i=idx: self._after(g, i, completed))
+        with self._lock:
+            if gen != self._gen or not self.reading:
+                return
+            self._on_event("reading.part", {"index": idx + 1, "of": len(self.parts)})
+            self._speak_part(text, lambda completed, g=gen, i=idx: self._after(g, i, completed))
 
     def _after(self, gen: int, idx: int, completed: bool) -> None:
         with self._lock:
@@ -161,6 +164,15 @@ class Reader:
         if was:
             self._interrupt()
         return was
+
+    def clear(self) -> None:
+        """Invalidate pending callbacks; old content cannot be continued or repeated."""
+        with self._lock:
+            self._gen += 1
+            had_content = bool(self.parts) or self.reading
+            self.parts, self.title, self.pos, self.reading = [], "", 0, False
+        if had_content:
+            self._interrupt()
 
     def resume(self) -> bool:
         if not self.parts:

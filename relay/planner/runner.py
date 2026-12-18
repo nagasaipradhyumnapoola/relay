@@ -146,6 +146,7 @@ class TransparentRunner:
         # when NVDA/JAWS/Narrator is running it already announces focus moves; saying
         # them again would talk over it (RELAY still reports everything else)
         self.screen_reader = False
+        self.screen_narration = True
 
     def say(
         self,
@@ -235,7 +236,8 @@ class TransparentRunner:
         if step.kind == "answer":
             return self._answer(step)
 
-        prev = self.ctx.last_narrated or self.worker.observe(3.0)
+        # Old narration may belong to a closed browser tab. Use the live pre-action baseline.
+        prev = self.worker.observe(3.0)
         announce = step.payload.get("announce", f"I'm going to {step.description}.")
         if announce:
             self.say(announce, wait=True)  # announce before acting (wait)
@@ -298,8 +300,9 @@ class TransparentRunner:
         else:
             self.say(f"That didn't work: {_human(outcome.detail)}.", pol.Priority.CRITICAL)
             state = "failed"
-        for d in deltas:  # tell the user every change
-            self.say(d)
+        if self.screen_narration:
+            for d in deltas[:3]:  # bounded, never automatically read the entire page
+                self.say(d)
         return StepResult(desc, state, outcome.detail if outcome else detail, deltas)
 
     # --- actions ---

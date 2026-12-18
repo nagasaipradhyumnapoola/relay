@@ -58,11 +58,15 @@ class Palette:
         on_quit: Callable[[], None],
         on_accessibility: Callable[[], None] | None = None,
         accessibility_enabled: Callable[[], bool] | None = None,
+        on_settings=None,
+        settings_provider=None,
     ) -> None:
         self._status = status  # returns a key of STATES, polled
         self._on_toggle, self._on_talk, self._on_quit = on_toggle, on_talk, on_quit
         self._on_accessibility = on_accessibility
         self._accessibility_enabled = accessibility_enabled or (lambda: False)
+        self._on_settings = on_settings
+        self._settings_provider = settings_provider or (lambda: "local")
         self._q: "queue.Queue[tuple[str, str]]" = queue.Queue()
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
@@ -150,7 +154,10 @@ class Palette:
         toggle = button("Off", self._on_toggle, 4)
         access = button("Blind: on", self._on_accessibility, 10) if self._on_accessibility else None
         button("Talk", self._on_talk, 5)
-        button("✕", self._on_quit, 2)
+        if self._on_settings:
+            from relay.ui.settings import open_settings
+            button("⚙", lambda: open_settings(root, self._on_settings, self._settings_provider()), 3)
+        button("×", self._on_quit, 2)
 
         you = tk.Label(root, text="", bg=_BG, fg=_FG, font=("Segoe UI", 10), anchor="w")
         you.pack(fill="x", padx=12)

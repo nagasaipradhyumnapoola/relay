@@ -1,0 +1,136 @@
+"""Private, setup-free inference owned by this Relay instance.
+
+No network downloads or user credentials. The release bundles llama.cpp and pinned
+GGUF weights; the server is started lazily, listens only on a random loopback port,
+and accepts only a random process-specific bearer key. Screens remain on the PC.
+"""
+from __future__ import annotations
+
+import atexit
+import http.client
+import os
+import secrets
+import socket
+import sys
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from relay.config import models_dir
+from relay.diagnostics import get_logger
+from relay.llm.client import Route
+
+log = get_logger("llm.local")
+MODEL = "Qwen3VL-2B-Instruct-Q4_K_M.gguf"
+PROJECTOR = "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf"
+ALIAS = "relay-local"
+START_TIMEOUT = 90.0
+
+
+class LocalRuntime:
+    def __init__(self, root: Path | None = None):
+        self.root = Path(root) if root is not None else models_dir() / "local"
+        self._lock = threading.RLock()
+        self._proc = None
+        self._route = None
+        self._closed = threading.Event()
+        atexit.register(self.close)
+
+    @property
+    def binary(self):
+        return self.root / "runtime" / "llama-server.exe"
+
+    def available(self):
+        return all(p.is_file() and p.stat().st_size > 0 for p in (
+            self.binary, self.root / MODEL, self.root / PROJECTOR))
+
+    def owns(self, route):
+        return bool(route is self._route and self._proc is not None and self._proc.poll() is None)
+
+    @staticmethod
+    def _port():
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    @staticmethod
+    def _healthy(port, key):
+        # http.client does not use the user's HTTP proxy configuration.
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+        try:
+            conn.request("GET", "/v1/models", headers={"Authorization": "Bearer " + key})
+            response = conn.getresponse()
+            body = response.read(65536)
+            # An unrelated process claiming the random port cannot be treated as the model.
+            return response.status == 200 and b'"relay-local"' in body
+        except (OSError, http.client.HTTPException):
+            return False
+        finally:
+            conn.close()
+
+    def start(self, cancel=None):
+        with self._lock:
+            if self._closed.is_set() or (cancel and cancel.is_set()) or not self.available():
+                return None
+            if self._route is not None and self.owns(self._route):
+                return self._route
+            self._terminate()
+            from relay import inference_threads
+            port, key = self._port(), secrets.token_urlsafe(32)
+            args = [
+                str(self.binary), "--model", str(self.root / MODEL), "--mmproj", str(self.root / PROJECTOR),
+                "--host", "127.0.0.1", "--port", str(port), "--alias", ALIAS,
+                "--ctx-size", "8192", "--threads", str(inference_threads()), "--parallel", "1",
+                "--n-gpu-layers", "0", "--no-mmproj-offload", "--no-webui", "--log-disable",
+            ]
+            env = dict(os.environ)
+            # Keep the key off the command line. Do not allow inherited server flags to
+            # expose another endpoint, load another model, or enable server tools.
+            for name in list(env):
+                if name.startswith("LLAMA_") or name.startswith("GGML_"):
+                    env.pop(name, None)
+            env["LLAMA_API_KEY"] = key
+            if getattr(sys, "frozen", False):
+                env["PATH"] = str(Path(sys.executable).parent / "_internal") + os.pathsep + env.get("PATH", "")
+            try:
+                self._proc = subprocess.Popen(
+                    args, cwd=str(self.binary.parent), env=env, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except OSError:
+                log.warning("bundled inference runtime did not start")
+                return None
+            end = time.monotonic() + START_TIMEOUT
+            while time.monotonic() < end:
+                if self._closed.is_set() or (cancel and cancel.is_set()) or self._proc.poll() is not None:
+                    self._terminate()
+                    return None
+                if self._healthy(port, key):
+                    self._route = Route("bundled-local", f"http://127.0.0.1:{port}/v1", key,
+                                        ALIAS, timeout=90.0, ttft_hint=5.0)
+                    return self._route
+                self._closed.wait(.25)
+            self._terminate()
+            log.warning("bundled model did not become ready in time")
+            return None
+
+    def _terminate(self):
+        proc, self._proc = self._proc, None
+        self._route = None
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+
+    def close(self):
+        self._closed.set()
+        with self._lock:
+            self._terminate()

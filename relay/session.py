@@ -135,7 +135,9 @@ class Session:
         self.speech = speech  # SpeechQueue (live app) or None (tests/CLI)
         self.on_quit = on_quit
         self.on_wake_word = on_wake_word
-        self.assistant = assistant  # optional conversational AI (relay.llm)
+        self.assistant = assistant  # optional injected or explicitly configured AI
+        from relay.llm.local import LocalRuntime
+        self.local_runtime = LocalRuntime()
         self.audio = audio  # headphone mode / audio devices (the live app)
         self._step_failed = False  # a skill couldn't do its part (multi-step runs)
         self._in_steps = False
@@ -186,8 +188,8 @@ class Session:
             confirm=lambda d: False,
         )
         self.verifier = Verifier(self.worker, self.journal)
-        self.narration_mode = self.store.get_pref("narration_mode", default="quick")
         self.accessibility_mode = self.store.get_pref("visually_impaired_mode", default="1") == "1"
+        self.narration_mode = self.store.get_pref("narration_mode", default="guided" if self.accessibility_mode else "quick")
         self._ambient_last = 0.0
         self._ambient_signature = ""
         from relay.agent.desktop import DesktopAgent
@@ -206,6 +208,8 @@ class Session:
             mode=self.narration_mode,
             ocr=self.ocr,
         )
+        self.runner.screen_narration = self.accessibility_mode
+        self._reading_scope = None
         self.reader = Reader(
             speak_part=self._speak_part,
             say=lambda t: self.say(t, _REQ),
@@ -239,6 +243,16 @@ class Session:
             def _on_perception_change(e):
                 snap = self.worker.live
                 old, self._last_snapshot = self._last_snapshot, snap
+                def tab_state(value):
+                    return tuple(sorted((e.name, e.stable_id) for e in value.elements
+                                        if e.role == "TabItem" and e.states.get("selected")))
+                if old and snap and (old.foreground_app, old.foreground_title, tab_state(old)) != (
+                        snap.foreground_app, snap.foreground_title, tab_state(snap)) :
+                    self._invalidate_screen_reading()
+                    self.ctx.last_narrated = snap
+                    self.ctx.references.clear()
+                    self.ctx.last_ref_key = None
+                    self.skills._last_list = None
                 if (not self.accessibility_mode or self.dictation or self._in_steps
                         or getattr(self, "_answering", False) or snap is None or old is None):
                     return
@@ -277,6 +291,10 @@ class Session:
     def _speak_part(self, text: str, on_done) -> None:
         """One part of a document being read (bypasses narration filtering — the user
         asked for it)."""
+        if not self._reading_current():
+            if on_done is not None:
+                on_done(False)
+            return
         if self.bus is not None:
             self.bus.emit("narration.say", text=text)
         if self.speech is not None:
@@ -294,7 +312,35 @@ class Session:
         if self.speech is not None:
             self.speech.interrupt()
 
-    def start_reading(self, text: str, title: str = "", intro: bool = True) -> None:
+    @staticmethod
+    def screen_scope():
+        from relay.system.windows import foreground
+        try:
+            window = foreground()
+            return (window.hwnd, window.app, window.title) if window else None
+        except Exception:
+            return None
+
+    def _invalidate_screen_reading(self):
+        if self._reading_scope is not None:
+            self._reading_scope = None
+            self.reader.clear()
+            if self.last_activity == "reading":
+                self.last_activity = ""
+            self.runner.last_said = ""
+
+    def _reading_current(self):
+        if self._reading_scope is not None and self.screen_scope() != self._reading_scope:
+            self._invalidate_screen_reading()
+            return False
+        return True
+
+    def start_reading(self, text: str, title: str = "", intro: bool = True, scope=None) -> None:
+        self.reader.clear()
+        self._reading_scope = scope
+        if scope is not None and not self._reading_current():
+            self.say("The active window changed. Say read the page again.", _REQ)
+            return
         self.reader.load(text, title=title)
         self.last_activity = "reading"
         self.reader.read_all(intro=intro)
@@ -475,6 +521,19 @@ class Session:
 
     def set_accessibility_mode(self, enabled: bool):
         self.accessibility_mode = bool(enabled)
+        self.runner.screen_narration = bool(enabled)
+        # Flush pending screen speech and discard the old reading cursor immediately.
+        if not enabled:
+            self._answer_cancel.set()
+            self.reader.clear()
+            self._reading_scope = None
+            self._interrupt_speech()
+            self.ctx.last_narrated = None
+            self.ctx.references.clear()
+            self.ctx.last_ref_key = None
+            self.skills._last_list = None
+        self._ambient_signature = ""
+        self._last_snapshot = self.worker.live
         self.store.set_pref("visually_impaired_mode", "1" if enabled else "0")
         if enabled:
             # Guided narration is a helpful default when turning accessibility on.
@@ -486,7 +545,16 @@ class Session:
         self.say("Visually impaired mode is on. I will announce screen changes, dialogs, and task progress."
                  if enabled else "Visually impaired mode is off. Voice commands and required confirmations still work.", _REQ)
 
+    def uses_local_ai(self):
+        routes = getattr(getattr(self.assistant, "router", None), "routes", ())
+        return bool(routes and len(routes) == 1 and self.local_runtime.owns(routes[0]))
+
     def _agent_permission(self, followup=None):
+        if self.store.get_pref("computer_assistance", default="1") == "0":
+            self.say("Computer assistance is off. Say enable computer assistance to enable it.", _REQ)
+            return []
+        if self.uses_local_ai():
+            return followup() if followup else []
         if self.store.get_pref("agent_screen_consent", default="0") == "1":
             return followup() if followup else []
         def approved():
@@ -510,15 +578,22 @@ class Session:
         if intent.kind == Kind.AGENT_CONSENT:
             if intent.get("state") == "off":
                 self.store.set_pref("agent_screen_consent", "0")
+                self.store.set_pref("computer_assistance", "0")
                 self.cancel.set()
                 self.desktop_agent.cancel()
                 self.say("Computer assistance is disabled. Offline voice commands still work.", _REQ)
                 return []
-            return self._agent_permission()
-        if self.assistant is None:
+            self.store.set_pref("computer_assistance", "1")
+            self.say("Computer assistance is enabled.", _REQ)
+            return []
+        if self.store.get_pref("computer_assistance", default="1") == "0":
+            self.say("Computer assistance is off. Say enable computer assistance.", _REQ)
+            return []
+        if self.assistant is None or (self.local_runtime.available() and
+                self.store.get_pref("ai_provider", default="local") == "local" and not self.uses_local_ai()):
             self.reload_assistant()
         if self.assistant is None or not getattr(self.assistant, "router", None):
-            self.say("Computer tasks need a configured AI route. Offline commands still work; say help to hear them.", _REQ)
+            self.say("The AI engine could not start. Built-in voice commands still work. You can retry or choose an optional provider in settings.", _REQ)
             return []
         if intent.kind == Kind.AGENT_RESUME:
             return self._agent_permission(self.desktop_agent.resume)
@@ -555,6 +630,9 @@ class Session:
     # ---- dispatch ----
     def handle(self, utterance: str):
         command = parse(utterance)
+        if command.kind not in (Kind.CONTROL, Kind.READ_NEXT, Kind.READ_PREV):
+            if self.reader.reading:
+                self.reader.stop()
         if command.kind == Kind.CONTROL and command.get("command") in (Command.EMERGENCY_STOP, Command.CANCEL_TASK, Command.PAUSE, Command.STOP_TALKING):
             return self._handle_control(command.get("command"))
         if command.kind == Kind.AGENT_CANCEL:
@@ -587,6 +665,7 @@ class Session:
             self.cancel.clear()
             self._answer_cancel.clear()
         if not self.dictation and not self._in_steps:
+            self._reading_current()
             early = parse(utterance)
             if early.kind in (Kind.AGENT_TASK, Kind.AGENT_REDIRECT, Kind.AGENT_STATUS, Kind.AGENT_RESUME,
                               Kind.AGENT_CANCEL, Kind.AGENT_CONSENT):
@@ -605,7 +684,7 @@ class Session:
                 return self.run_steps(steps)
             part = self._open_then_unknown(utterance)
             if part is not None:  # "open WhatsApp and send hi to Mom"
-                if self.assistant is not None and not self._from_assistant:
+                if (self.assistant is not None or self.local_runtime.available()) and not self._from_assistant:
                     return self._handle_agent(type(early)(Kind.AGENT_TASK, {"goal": utterance}, utterance))
                 self._step_failed = False
                 opened = self.handle(part[0])
@@ -691,7 +770,7 @@ class Session:
                 self.say(f"Did you mean: {phrase}? Say yes or no.", _REQ)
                 self.offer(lambda: self.handle(phrase))
                 return []
-            if self.assistant is not None and not self._from_assistant:
+            if (self.assistant is not None or self.local_runtime.available()) and not self._from_assistant:
                 if re.match(r"^(?:please\s+)?(?:open|launch|switch|create|configure|change|navigate|find|write|make|organize|edit|fill|download|enable|disable|turn|set|show me how to operate)\b", utterance, re.I):
                     return self._handle_agent(type(intent)(Kind.AGENT_TASK, {"goal": utterance}, utterance))
                 return self.ask(utterance)
@@ -706,25 +785,51 @@ class Session:
         return self.runner.run(steps, cancel=self.cancel)
 
     # ---- conversational assistant ----
+    def configure_optional_ai(self, provider, key="", url="", model=""):
+        """Called by the compact settings dialog; no raw key in voice, logs or history."""
+        from relay.llm.settings import save_provider
+        result = save_provider(self.store, provider, key, url, model)
+        if result[0]:
+            self.assistant = None
+        return result
+
     def reload_assistant(self) -> bool:
-        """Reload routes and initialize assistant if credentials were added/updated."""
+        """Start the bundled local engine on demand; optional remote provider is explicit."""
         try:
             from relay.config import Config
             from relay.llm import Assistant, Router, routes_from_config
-
-            cfg = Config.load()
-            routes = routes_from_config(cfg)
-            if routes:
-                self.assistant = Assistant(Router(routes))
+            from relay.llm.settings import optional_route
+            provider = self.store.get_pref("ai_provider", default="local")
+            if provider != "local":
+                route = optional_route(self.store)
+                if route:
+                    self.assistant = Assistant(Router([route], first_token_timeout=45))
+                    return True
+            elif self.local_runtime.available():
+                if not self.uses_local_ai():
+                    self.say("Preparing the private on-device AI. This may take a few seconds.", _REQ)
+                    route = self.local_runtime.start(self.cancel)
+                    if route:
+                        self.assistant = Assistant(Router([route], first_token_timeout=75))
+                        return True
+                    return False
                 return True
+            # Developer/source installations without the packaged model keep existing
+            # explicit config support. Never silently fall back from bundled AI to cloud.
+            if not self.local_runtime.available() and provider == "local":
+                routes = routes_from_config(Config.load())
+                if routes:
+                    self.assistant = Assistant(Router(routes))
+                    return True
         except Exception as e:
-            log.warning("could not reload assistant: %s", e)
+            log.warning("could not start AI engine: %s", type(e).__name__)
         return False
 
     def ask(self, question: str, page_text: str = ""):
         """Stream an AI answer, speaking each sentence the moment it's complete. A
         suggested command is announced and then run through the normal safety gate."""
-        if self.assistant is None:
+        if self.assistant is None or (self.local_runtime.available() and
+                self.store.get_pref("ai_provider", default="local") == "local" and not self.uses_local_ai()):
             self.reload_assistant()
         if self.assistant is None:
             # Perplexity Computer voice answering fallback: knowledge & web synthesis
@@ -954,7 +1059,7 @@ class Session:
             else:
                 self.say("There's no dialog open.", _REQ)
         elif k in (Kind.NEXT_ELEMENT, Kind.PREV_ELEMENT):
-            if self.last_activity == "reading" and self.reader.has_content:
+            if self.last_activity == "reading" and self.reader.has_content and self._reading_current():
                 self.reader.step(+1 if k == Kind.NEXT_ELEMENT else -1)
                 return []
             snap = self.worker.observe(3.0)
@@ -1453,7 +1558,7 @@ class Session:
             elif (
                 self.reader.has_content
                 and not self.reader.reading
-                and self.last_activity == "reading"
+                and self.last_activity == "reading" and self._reading_current()
             ):
                 self.reader.resume()
             elif self.desktop_agent.task is not None and self.desktop_agent.task.state in ("paused", "waiting"):
@@ -1506,6 +1611,8 @@ class Session:
         return []
 
     def close(self) -> None:
+        self.cancel.set()
+        self.local_runtime.close()
         self.reminders.stop()
         self.worker.stop()
         try:

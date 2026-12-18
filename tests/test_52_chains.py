@@ -80,53 +80,16 @@ def test_chain_01_installation_lifecycle(tmp_path, monkeypatch):
 
 
 def test_chain_02_first_launch(tmp_path, monkeypatch):
-    """Chain 2: Launch -> immediate audio -> microphone test -> ask setup question -> listen automatically -> confirm answer -> save preference -> continue -> announce readiness."""
+    """Fresh install becomes ready immediately, without a configuration questionnaire."""
     monkeypatch.setattr("relay.accessibility.onboarding._flag_path", lambda: tmp_path / ".onboarded")
     monkeypatch.setattr("relay.accessibility.onboarding.screen_reader_running", lambda: (False, ""))
-
     spoken = []
     s = Session(speak=spoken.append, db_path=":memory:")
     run_onboarding(s)
-
-    # 1. Immediate speech greeting and question
-    assert any("Hello, I'm Relay" in msg for msg in spoken)
-    assert any("ask you a few setup questions" in msg for msg in spoken)
-    assert s._capture is not None  # automatic listen waiting
-
-    # 2. User confirms setup
-    spoken.clear()
-    s.handle("yes")
-    assert any("How fast should I speak" in msg for msg in spoken)
-
-    # 3. Speech rate setting
-    spoken.clear()
-    s.handle("1.2")
-    assert any("speed set to 1.2" in msg for msg in spoken)
-    assert s.speech_rate == 1.2
-
-    # 4. Narration mode setting
-    spoken.clear()
-    s.handle("detailed")
-    assert any("I'll be detailed" in msg for msg in spoken)
-    assert s.narration_mode == "detailed"
-
-    # 5. Confirmation preference
-    spoken.clear()
-    s.handle("always")
-    assert any("always ask" in msg for msg in spoken)
-
-    # 6. Wake mode
-    spoken.clear()
-    s.handle("wake word")
-    assert any("Wake word active" in msg for msg in spoken)
-
-    # 7. Cloud consent
-    spoken.clear()
-    s.handle("no")
-    assert any("I will stay offline" in msg for msg in spoken)
-
-    # 8. Readiness announced and persisted state
-    assert any("Setup complete" in msg for msg in spoken)
+    assert any("Welcome to Relay" in msg for msg in spoken)
+    assert s._capture is None
+    assert s.store.get_pref("cloud_consent") == "0"
+    assert s.store.get_pref("agent_screen_consent") == "0"
     assert (tmp_path / ".onboarded").exists()
     s.close()
 
@@ -254,6 +217,8 @@ def test_chain_07_screen_description():
     txt1 = UIElement(2, "Applicant Name", "Edit", (100, 100, 200, 30), value="Alex")
     snap = ScreenSnapshot(1, "app.exe", "Form Window", focus=txt1, elements=[btn1, txt1])
     s.worker.observe = MagicMock(return_value=snap)
+    s.worker.observe_fresh = MagicMock(return_value=snap)
+    s.screen_scope = lambda: (1, "app.exe", "Form Window")
 
     s.handle("describe my screen")
     assert any("Form Window" in msg for msg in spoken)
@@ -284,12 +249,16 @@ def test_chain_09_focus_tracking():
 
     f = UIElement(10, "Email Address", "Edit", (50, 50, 200, 30), value="alex@example.com")
     s.worker.observe = MagicMock(return_value=ScreenSnapshot(1, "mail.exe", "Mail", elements=[f], focus=f))
+    s.worker.observe_fresh = s.worker.observe
+    s.screen_scope = lambda: (1, "mail.exe", "Mail")
 
     s.handle("read focus")
     assert any("Edit: alex@example.com" in msg for msg in spoken)
 
     # Focus loss
     s.worker.observe = MagicMock(return_value=ScreenSnapshot(2, "explorer.exe", "Desktop", elements=[], focus=None))
+    s.worker.observe_fresh = s.worker.observe
+    s.screen_scope = lambda: (2, "explorer.exe", "Desktop")
     spoken.clear()
     s.handle("read focus")
     assert any("Nothing is focused" in msg for msg in spoken)

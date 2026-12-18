@@ -100,12 +100,11 @@ class RelayApp:
         from relay.memory.db import connect
         from relay.memory.store import MemoryStore
 
-        cloud_allowed = True
+        cloud_allowed = False
         try:
             conn = connect(str(default_db_path()))
             store = MemoryStore(conn)
-            if store.get_pref("cloud_consent", default="1") == "0":
-                cloud_allowed = False
+            cloud_allowed = store.get_pref("cloud_consent", default="0") == "1"
             conn.close()
         except Exception:
             pass
@@ -129,7 +128,8 @@ class RelayApp:
                 )
         from relay.llm import Assistant, Router, routes_from_config
 
-        routes = routes_from_config(self.cfg)
+        from relay.llm.local import LocalRuntime
+        routes = [] if LocalRuntime().available() else routes_from_config(self.cfg)
         self.router = Router(routes) if routes else None
         self.assistant = Assistant(self.router) if self.router else None
         self.session = Session(
@@ -180,6 +180,8 @@ class RelayApp:
                 on_quit=self._quit_requested,
                 on_accessibility=lambda: self.dispatcher.submit("toggle visually impaired mode"),
                 accessibility_enabled=lambda: self.session.accessibility_mode,
+                on_settings=self._save_ai_settings,
+                settings_provider=lambda: self.session.store.get_pref("ai_provider", default="local"),
             )
         self.bus.subscribe(
             "voice.state", lambda e: setattr(self, "_voice_state", e.data.get("to", "idle"))
@@ -260,6 +262,16 @@ class RelayApp:
             return "working"
         return "ready"
 
+    def _save_ai_settings(self, provider, key, url, model):
+        if self.dispatcher.busy:
+            return False, "Pause or finish the current task first."
+        try:
+            ok, message = self.session.configure_optional_ai(provider, key, url, model)
+            self.session.say(message, pol.Priority.REQUESTED)
+            return ok, message
+        except Exception:
+            return False, "Settings could not be saved."
+
     def _palette_say(self, text: str) -> None:
         self.session.say(text, pol.Priority.REQUESTED)
 
@@ -287,6 +299,8 @@ class RelayApp:
                 on_quit=self._quit_requested,
                 on_accessibility=lambda: self.dispatcher.submit("toggle visually impaired mode"),
                 accessibility_enabled=lambda: self.session.accessibility_mode,
+                on_settings=self._save_ai_settings,
+                settings_provider=lambda: self.session.store.get_pref("ai_provider", default="local"),
             )
             self.palette.start()
         elif self.palette is not None:
@@ -505,6 +519,8 @@ class RelayApp:
             except Exception:
                 pass
             self.session.onboard()
+            if self.session.local_runtime.available() and self.session.store.get_pref("ai_provider", default="local") == "local":
+                threading.Thread(target=self.session.local_runtime.start, name="local-model-warmup", daemon=True).start()
             if self.loop.headphones:
                 out = self.devices.output
                 self.session.say(

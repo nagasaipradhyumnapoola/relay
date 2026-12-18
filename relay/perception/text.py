@@ -27,13 +27,8 @@ def _ua():
 def _fg():
     import uiautomation as auto
 
-    ctrl = auto.GetForegroundControl()
-    if ctrl is None:
-        try:
-            ctrl = auto.GetRootControl()
-        except Exception:
-            ctrl = None
-    return ctrl
+    # Never fall back to the desktop root: it includes closed/other applications.
+    return auto.GetForegroundControl()
 
 
 def _find_all(elem, prop, value, scope=TS_DESCENDANTS):
@@ -59,22 +54,66 @@ def _bbox(e) -> tuple[int, int, int, int]:
 
 
 def active_document():
-    """The largest visible Document or multi-line Edit in the foreground window (the web page / the
-    document being edited), or None."""
+    """Select the active, visible document only, not merely the largest stale tab."""
     import uiautomation as auto
-
     fg = _fg()
     if fg is None:
         return None
+    title = (getattr(fg, "Name", "") or "").casefold()
     docs = []
-    for ct in (auto.ControlType.DocumentControl, auto.ControlType.EditControl):
-        for e in _find_all(fg.Element, auto.PropertyId.ControlTypeProperty, ct):
-            try:
-                if not e.CurrentIsOffscreen and _area(e) > 0:
-                    docs.append(e)
-            except Exception:
-                continue
-    return max(docs, key=_area) if docs else None
+    for e in _find_all(fg.Element, auto.PropertyId.ControlTypeProperty, auto.ControlType.DocumentControl):
+        try:
+            if not e.CurrentIsOffscreen and _area(e) > 0 and not e.CurrentIsPassword:
+                docs.append(e)
+        except Exception:
+            continue
+    if docs:
+        # Chromium may expose inactive documents with stale nonzero bounds. Prefer
+        # the document whose accessible name matches the foreground window title.
+        matching = [e for e in docs if (name := (e.CurrentName or "").strip().casefold()) and name in title]
+        if matching:
+            return max(matching, key=_area)
+        try:
+            focus = auto.GetFocusedControl()
+            node = focus
+            for _ in range(20):
+                if node is None:
+                    break
+                if node.ControlTypeName == "DocumentControl":
+                    element = node.Element
+                    for candidate in docs:
+                        if _ua().CompareElements(candidate, element):
+                            return candidate
+                    break
+                node = node.GetParentControl()
+        except Exception:
+            pass
+        return docs[0] if len(docs) == 1 else None
+    # Native editors may expose Edit instead of Document. Do not use omnibox text.
+    if _is_browser(fg):
+        return None
+    edits = []
+    for e in _find_all(fg.Element, auto.PropertyId.ControlTypeProperty, auto.ControlType.EditControl):
+        try:
+            if not e.CurrentIsOffscreen and not e.CurrentIsPassword and _area(e) > 0:
+                edits.append(e)
+        except Exception:
+            continue
+    return max(edits, key=_area) if edits else None
+
+
+def _is_browser(fg):
+    title = (getattr(fg, "Name", "") or "").lower()
+    cls = (getattr(fg, "ClassName", "") or "").lower()
+    return "chrome_widgetwin" in cls or any(x in title for x in (" - google chrome", " - microsoft edge", " - brave", " - mozilla firefox", " - opera"))
+
+
+def _visible_root():
+    doc = active_document()
+    if doc is not None:
+        return doc
+    fg = _fg()
+    return fg.Element if fg is not None and not _is_browser(fg) else None
 
 
 def _text_of(elem, max_chars: int) -> str:
@@ -115,6 +154,8 @@ def document_text(max_chars: int = MAX_TEXT) -> tuple[str, str]:
         text = _text_of(doc, max_chars)
         if text:
             return title, text
+    if fg is None or _is_browser(fg):
+        return title, ""
     try:
         fc = auto.GetFocusedControl()
         if fc is not None:
@@ -150,13 +191,13 @@ def visible_text(max_items: int = 300) -> str:
     labels in tree (reading) order, de-duplicated and filtered of header chrome."""
     import uiautomation as auto
 
-    fg = _fg()
-    if fg is None:
+    root = _visible_root()
+    if root is None:
         return ""
     out: list[str] = []
     seen: set[str] = set()
     for e in _find_all(
-        fg.Element, auto.PropertyId.ControlTypeProperty, auto.ControlType.TextControl
+        root, auto.PropertyId.ControlTypeProperty, auto.ControlType.TextControl
     )[: max_items * 2]:
         try:
             if e.CurrentIsOffscreen:
@@ -232,7 +273,7 @@ class Item:
 def links(limit: int = 400) -> list[Item]:
     import uiautomation as auto
 
-    root = active_document() or (_fg().Element if _fg() is not None else None)
+    root = _visible_root()
     if root is None:
         return []
     out: list[Item] = []
@@ -253,7 +294,7 @@ def links(limit: int = 400) -> list[Item]:
 def headings(limit: int = 200) -> list[Item]:
     import uiautomation as auto
 
-    root = active_document() or (_fg().Element if _fg() is not None else None)
+    root = _visible_root()
     if root is None:
         return []
     out: list[Item] = []
@@ -304,6 +345,8 @@ def find_named(target: str, limit: int = 12) -> list[Item]:
         ct = getattr(auto.ControlType, ct_name)
         for e in _find_all(fg.Element, auto.PropertyId.ControlTypeProperty, ct):
             try:
+                if e.CurrentIsOffscreen or _area(e) <= 0:
+                    continue
                 name = " ".join((e.CurrentName or "").split())
             except Exception:
                 continue

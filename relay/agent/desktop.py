@@ -35,7 +35,7 @@ _SCHEMA = {
     "click": {"target"}, "type": {"target", "text"}, "key": {"key"},
     "scroll": {"direction"}, "open": {"app"}, "switch": {"app"},
     "search": {"query"}, "save_as": {"name"},
-    "wait": set(), "done": {"evidence"}, "ask": {"message"},
+    "wait": set(), "inspect": set(), "done": {"evidence"}, "ask": {"message"}, "report": {"text"},
 }
 
 
@@ -189,7 +189,7 @@ request or type passwords, OTPs, credentials, payment details or hidden data.
 Do not submit forms, send messages, purchase, share, publish, delete, install,
 change security settings, run scripts or execute shell commands. If the requested
 task needs any such step, use ask so a human decides independently. Never select
-an unobserved control or guess a coordinate. An OCR label is not a verified control.
+an unobserved control or guess a coordinate. An OCR label is not a verified control; selecting an OCR ID requires spoken approval. A screenshot, when present, shows the current foreground window only. Use IDs, never invented coordinates.
 Read the current observation and action receipts, adapt to what actually happened,
 and choose one next action. Use only:
 {"action":"click","target":"c1"}
@@ -202,6 +202,8 @@ pagedown, home, end, esc, ctrl+f, ctrl+l, ctrl+t, ctrl+n)
 {"action":"search","query":"user-authorized web search"}
 {"action":"save_as","name":"a simple new filename.txt"}
 {"action":"wait"}
+{"action":"inspect"} request a fresh local screenshot when semantic controls are insufficient.
+{"action":"report","text":"concise visual description"} only if the user explicitly asked to describe or read the screen visually.
 {"action":"done","evidence":["c1"]} only when current visible evidence supports the goal.
 {"action":"ask","message":"short, specific explanation of what the user needs to do"}
 No markdown. No extra fields. Prefer native UIA controls. Never repeat an action
@@ -215,6 +217,8 @@ class DesktopAgent:
         self.s = session
         self.clock = clock
         self.task: Task | None = None
+        self._vision_observed = False
+        self._force_visual = False
 
     @property
     def active(self) -> bool:
@@ -284,7 +288,12 @@ class DesktopAgent:
                 from relay.system.windows import foreground
                 w = foreground()
                 if w and (w.title or "") == snap.foreground_title:
-                    ocr = self.s.ocr.read_screen(min_conf=0.85, hwnd=w.hwnd)
+                    import ctypes
+                    from ctypes import wintypes
+                    rect = wintypes.RECT()
+                    if ctypes.windll.user32.GetWindowRect(w.hwnd, ctypes.byref(rect)):
+                        ocr = self.s.ocr.read_screen(min_conf=0.85, hwnd=w.hwnd,
+                            region=(rect.left, rect.top, rect.right, rect.bottom))
             except Exception:
                 pass
         return Frame.build(snap, goal, names, ocr)
@@ -296,8 +305,26 @@ class DesktopAgent:
             "receipts": [r.__dict__ for r in self.task.receipts[-8:]]
         }, ensure_ascii=False)}]
         router = self.s.assistant.router
+        local = bool(getattr(self.s, "uses_local_ai", lambda: False)())
+        # The only route allowed to see pixels is the one owned by this Relay process.
+        visual_goal = bool(re.search(r"\b(?:visual|visually|image|picture|chart|diagram|icon|describe)\b", self.task.goal, re.I))
+        self._vision_observed = False
+        if local and (self._force_visual or visual_goal or len(frame.controls) < 6 or
+                      any(e.provenance == "ocr" for e in frame.controls.values())):
+            from relay.perception.vision import capture_image
+            image = capture_image(frame.snapshot)
+            if image:
+                self._vision_observed = True
+                messages[-1]["content"] = [
+                    {"type":"text", "text": messages[-1]["content"]},
+                    {"type":"image_url", "image_url":{"url":image}},
+                ]
+        self._force_visual = False
         raw = ""
-        for token in router.stream(messages, max_tokens=420, temperature=0.0, cancel=self.s.cancel):
+        kwargs = {"max_tokens": 420, "temperature": 0.0, "cancel": self.s.cancel}
+        if local:
+            kwargs["response_format"] = {"type":"json_object"}
+        for token in router.stream(messages, **kwargs):
             if self.s.cancel.is_set():
                 raise InterruptedError
             raw += token
@@ -348,6 +375,8 @@ class DesktopAgent:
     def _narrate_delta(self, before, after, activity):
         from relay.narration.delta import diff
         self.s.ctx.last_narrated = after
+        if not getattr(self.s, "accessibility_mode", True):
+            return
         lines = diff(before, after, context=self.s.ctx, activity=activity)
         for line in lines[:3]:
             if not looks_sensitive(line):
@@ -406,7 +435,38 @@ class DesktopAgent:
             if not old:
                 return Receipt(op, "stale", "Control ID was not in the observation.")
             if old.provenance != "uia":
-                return Receipt(op,"waiting", "I found the text visually but cannot verify its control. Say the click command yourself, then resume computer task.")
+                if op == "click" and getattr(self.s, "uses_local_ai", lambda: False)() and hasattr(self.s, "ask_phrase"):
+                    decision = self.s.engine.classify(Action("invoke", target_label=old.name,
+                        target_role=old.role, target_app=frame.snapshot.foreground_app))
+                    if decision.allowed and not decision.requires_confirmation and not _protected(old):
+                        task = self.task
+                        def confirmed_visual():
+                            if self.task is not task or task.state != "waiting" or self.s.emergency.is_engaged:
+                                return []
+                            fresh = self._observe()
+                            if (not fresh or _scope(fresh) != _scope(frame.snapshot) or
+                                    fresh.dialogs or _protected(fresh.focus) or _unsafe_app(fresh)):
+                                self._say("The window changed. No visual click was sent.")
+                                return []
+                            current = self._frame(fresh)
+                            matches = [e for e in current.controls.values() if e.provenance == "ocr"
+                                       and e.name.casefold() == old.name.casefold() and tuple(e.bbox)==tuple(old.bbox)
+                                       and e.confidence>=.85]
+                            if len(matches)!=1:
+                                self._say("The visual control changed or is ambiguous. No click was sent.")
+                                return []
+                            self.s.cancel.clear()
+                            outcome = self.s.executor.invoke_element(matches[0])
+                            receipt = self._after(fresh, "visual_click", outcome)
+                            task.receipts.append(receipt)
+                            self._state("waiting", receipt.detail + " Say resume computer task.")
+                            self._say(task.reason)
+                            return []
+                        self.s.ask_phrase("confirm visual click",
+                            "I found the visual label " + _safe_text(old.name) + ". It may not be an actual button. Confirm only if you want me to try it.",
+                            confirmed_visual)
+                        return Receipt(op,"waiting","Waiting for your spoken visual-click confirmation.")
+                return Receipt(op,"waiting", "I found the text visually but cannot verify its control. Use a direct voice command, then resume computer task.")
             action = Action("invoke" if op=="click" else "type", target_app=frame.snapshot.foreground_app,
                             target_label=old.name, target_role=old.role)
             dec = self.s.engine.classify(action)
@@ -490,6 +550,21 @@ class DesktopAgent:
                     self._state("paused", "Paused before action or reached the time limit.")
                     break
                 op = a["action"]
+                if op == "inspect":
+                    if getattr(self.s, "uses_local_ai", lambda: False)() and not self._vision_observed and not any(r.action=="inspect" for r in t.receipts[-2:]):
+                        self._force_visual = True
+                        t.receipts.append(Receipt("inspect","observed","Requested a fresh local visual observation."))
+                        previous = frame
+                        continue
+                    self._state("waiting", "Visual observation is not available or is insufficient. Please give a direct voice command.")
+                    break
+                if op == "report":
+                    if self._vision_observed and getattr(self.s, "uses_local_ai", lambda: False)() and re.search(r"\b(?:describe|read|explain|identify|what)\b", t.goal, re.I):
+                        report = _safe_text(a["text"], 450)
+                        self._state("finished", "Visual AI description, which may contain errors: " + report)
+                    else:
+                        self._state("waiting", "I can only give visual descriptions when explicitly requested, using the local model.")
+                    break
                 if op == "done":
                     # A model assertion is not proof. Require current observed evidence plus
                     # at least a verified/observed action. Report exactly what we can confirm.

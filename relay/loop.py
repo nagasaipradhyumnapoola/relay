@@ -128,6 +128,14 @@ class Dispatcher:
         text = (text or "").strip()
         if not text:
             return
+        from relay.intent import Kind, parse
+        intent = parse(text)
+        if intent.kind == Kind.ACCESSIBILITY_MODE and intent.get("state") != "status":
+            try:
+                self.session._handle_access(intent)
+            except Exception as e:
+                log.warning("accessibility toggle failed: %s", type(e).__name__)
+            return
         if self._busy.is_set() and text.lower().strip(".!?") in ("cancel computer task", "stop computer task", "cancel agent task"):
             agent = getattr(self.session, "desktop_agent", None)
             if agent and agent.active:

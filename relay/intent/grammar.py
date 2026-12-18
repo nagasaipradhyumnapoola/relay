@@ -740,6 +740,8 @@ def parse(utterance: str) -> Intent:
     if m:
         return I(Kind.AGENT_TASK, goal=m.group(1))
 
+    if low in ("describe screen visually", "describe the screen visually", "describe the image on screen", "what is on screen visually"):
+        return I(Kind.AGENT_TASK, goal="Describe the current screen visually")
     # Explicit narration-mode change ("quiet mode", "set narration to detailed") is
     # matched before control words so "quiet mode" isn't caught by the "quiet" stop
     # command. Excluded when it's a "remember ... narration" preference.

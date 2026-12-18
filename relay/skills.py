@@ -143,9 +143,13 @@ class Skills:
 
     def remember_list(self, kind: str, items: list) -> None:
         self._last_list = (kind, items, time.monotonic())
+        self._list_scope = self.s.screen_scope() if kind in ("links", "headings", "options") else None
 
     def recent_list(self):
         if self._last_list and time.monotonic() - self._last_list[2] < LIST_TTL:
+            if getattr(self, "_list_scope", None) is not None and self._list_scope != self.s.screen_scope():
+                self._last_list = None
+                return None
             return self._last_list
         return None
 
@@ -1267,6 +1271,8 @@ class Skills:
         import ctypes
         from ctypes import wintypes
         fg = windows.foreground()
+        if fg is None or self.s.ocr is None:
+            return ""
         region = None
         hwnd = None
         if fg is not None:
@@ -1703,6 +1709,7 @@ class Skills:
                 f"I can only read in English on this computer, so here it is in "
                 f"English rather than {lang.capitalize()}."
             )
+        scope = self.s.screen_scope()
         self.say("Getting the text.", pol.Priority.FOCUS)
         title, body = self._document()
         if not body:
@@ -1714,7 +1721,10 @@ class Skills:
         if not body:
             self.say("I couldn't find any text to read on this screen.")
             return
-        self.s.start_reading(body, title=_short_title(title))
+        if scope != self.s.screen_scope():
+            self.say("The active tab changed. Say read the page again.")
+            return
+        self.s.start_reading(body, title=_short_title(title), scope=scope)
 
     def _ocr_text(self) -> str:
         from relay.perception import ocr as ocr_mod
@@ -1730,12 +1740,18 @@ class Skills:
             hwnd = fg.hwnd
             r = wintypes.RECT()
             if ctypes.windll.user32.GetWindowRect(fg.hwnd, ctypes.byref(r)):
-                region = (max(0, r.left), max(0, r.top), r.right, r.bottom)
+                region = (r.left, r.top, r.right, r.bottom)
+        if region is None:
+            return ""
         regions = self.s.ocr.read_screen(region=region, hwnd=hwnd)
+        now = windows.foreground()
+        if now is None or (now.hwnd, now.title) != (fg.hwnd, fg.title):
+            return ""
         return ocr_mod.to_text(regions)
 
 
     def k_ocr_read(self, i):
+        scope = self.s.screen_scope()
         self.say(
             "Reading the screen image with OCR. This takes a few seconds, and it may "
             "make mistakes.",
@@ -1745,16 +1761,19 @@ class Skills:
         if not text:
             self.say("I couldn't find any text in the screen image.")
             return
-        self.s.start_reading(text, title="the screen text")
+        if scope != self.s.screen_scope():
+            self.say("The active window changed. Try again.")
+            return
+        self.s.start_reading(text, title="the screen text", scope=scope)
 
     def k_read_next(self, i):
-        if not self.s.reader.has_content:
+        if not self.s._reading_current() or not self.s.reader.has_content:
             self.say("Nothing is being read. Say read the page first.")
             return
         self.s.reader.step(+1)
 
     def k_read_prev(self, i):
-        if not self.s.reader.has_content:
+        if not self.s._reading_current() or not self.s.reader.has_content:
             self.say("Nothing is being read. Say read the page first.")
             return
         self.s.reader.step(-1)
@@ -1788,6 +1807,7 @@ class Skills:
         return val if ok and val else []
 
     def k_list_links(self, i):
+        scope = self.s.screen_scope()
         items = self._items("links")
         if not items:
             self.say("I don't see any links here.")
@@ -1798,9 +1818,11 @@ class Skills:
             f"There are {len(items)} links. Say stop when you hear the one you want, "
             "then say open, and its number."
         )
-        self.s.start_reading(body, title="", intro=False)
+        if scope == self.s.screen_scope():
+            self.s.start_reading(body, title="", intro=False, scope=scope)
 
     def k_list_headings(self, i):
+        scope = self.s.screen_scope()
         items = self._items("headings")
         if not items:
             self.say("This page has no headings I can find. Try read the page, or list the links.")
@@ -1811,7 +1833,8 @@ class Skills:
             for n, it in enumerate(items, 1)
         )
         self.say(f"There are {len(items)} headings.")
-        self.s.start_reading(body, title="", intro=False)
+        if scope == self.s.screen_scope():
+            self.s.start_reading(body, title="", intro=False, scope=scope)
 
     def k_heading_nav(self, i):
         """ "next heading" / "previous heading": walk the page's headings one at a time."""
@@ -1837,11 +1860,15 @@ class Skills:
         self.say(f"Heading {pos + 1} of {len(items)}, {level}{it.name}.")
 
     def k_read_focus(self, i):
-        snap = self.s.worker.observe(3.0)
+        scope = self.s.screen_scope()
+        snap = self.s.worker.observe_fresh(3.0)
+        if scope != self.s.screen_scope():
+            self.say("The active window changed.")
+            return
         if snap and snap.selection:
             sel = snap.selection
             if len(sel) > 400:
-                self.s.start_reading(sel, title="the selection")
+                self.s.start_reading(sel, title="the selection", scope=scope)
             else:
                 self.say(f"Selected text: {sel}")
             return
@@ -1854,7 +1881,8 @@ class Skills:
         self.say("Nothing is focused right now. Say read the page to hear everything.")
 
     def k_describe_screen(self, i):
-        snap = self.s.worker.observe(3.0)
+        scope = self.s.screen_scope()
+        snap = self.s.worker.observe_fresh(3.0)
         if snap is None:
             self.say("I can't read the screen right now.")
             return
@@ -1870,9 +1898,9 @@ class Skills:
             if content:
                 paras = [p.strip() for p in content.splitlines() if len(p.strip()) > 15]
                 if paras:
-                    parts.append(f"Content: {paras[0]}.")
+                    parts.append(f"Content: {paras[0][:240]}.")
                     if len(paras) > 1 and self.s.narration_mode in (pol.DETAILED, pol.GUIDED):
-                        parts.append(f"Also: {paras[1]}.")
+                        parts.append(f"Also: {paras[1][:180]}.")
             elif heads:
                 parts.append(f"Main heading: {heads[0].name}.")
             if (
@@ -1882,28 +1910,23 @@ class Skills:
             ):
                 parts.append(f"Focus is on {snap.focus.role} {snap.focus.name}.")
             parts.append("Say read the page to hear more.")
-            self.say(" ".join(parts))
+            if scope == self.s.screen_scope():
+                self.say(" ".join(parts))
+            else:
+                self.say("The active tab changed. Ask again.")
             return
         desc = pol.describe(snap, self.s.narration_mode, context=self.s.ctx, query=query)
         if (not snap.elements or len(snap.elements) <= 2) and self.s.ocr is not None:
             try:
-                ocr_elements = self.s.ocr.read_screen()
-                if ocr_elements:
-                    texts = [e.name for e in ocr_elements if len(e.name.strip()) > 3][:6]
-                    if texts:
-                        desc += f" By visual scan, I see: {', '.join(texts)}."
+                text = self._ocr_text()
+                if text:
+                    desc += " Visible text: " + text[:250]
             except Exception:
                 pass
-        self.say(desc)
-
-    def _ocr_text(self) -> str:
-        if self.s.ocr is None:
-            return ""
-        try:
-            regions = self.s.ocr.read_screen()
-            return "\n".join(r.name for r in regions if r.name.strip())
-        except Exception:
-            return ""
+        if scope == self.s.screen_scope():
+            self.say(desc)
+        else:
+            self.say("The active window changed. Ask again.")
 
     # ---------------------------------------------------------------- AI assistant
     def k_ask(self, i):

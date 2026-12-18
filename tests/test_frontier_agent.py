@@ -142,7 +142,13 @@ def test_mode_commands_and_negated_confirmation():
 def test_mode_toggle_persists_and_speaks_without_network():
     s = Session.__new__(Session)
     s.store = Mock()
-    s.runner = NS(mode="quick")
+    s.runner = NS(mode="quick", screen_narration=True)
+    s.worker = NS(live=None)
+    s.reader = Mock()
+    s._answer_cancel = threading.Event()
+    s._interrupt_speech = Mock()
+    s.ctx = NS(last_narrated=None, references={}, last_ref_key=None)
+    s.skills = NS(_last_list=None)
     s._emit = Mock()
     s.say = Mock()
     s.set_accessibility_mode(True)
@@ -150,6 +156,9 @@ def test_mode_toggle_persists_and_speaks_without_network():
     s.store.set_pref.assert_any_call("visually_impaired_mode","1")
     s.set_accessibility_mode(False)
     assert not s.accessibility_mode and s.runner.mode=="quick"
+    assert not s.runner.screen_narration
+    s.reader.clear.assert_called_once()
+    s._interrupt_speech.assert_called_once()
 
 
 def test_resume_needs_confirmation_for_uncertain_prior_step():

@@ -380,11 +380,6 @@ def observe(observation_version: int) -> ScreenSnapshot:
         except Exception:
             pass
     if fg is None:
-        try:
-            fg = auto.GetRootControl()
-        except Exception:
-            fg = None
-    if fg is None:
         return ScreenSnapshot(observation_version, uia_available=False)
 
 
