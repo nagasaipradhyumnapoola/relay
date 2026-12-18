@@ -101,7 +101,11 @@ _BLOCK = re.compile(
     r"clear (my )?(task )?history|forget)\b",
     re.I,
 )
-_NEVER = {Kind.UNKNOWN, Kind.CONTROL, Kind.QUIT, Kind.DELETE_NOTES, Kind.CLEAR_HISTORY, Kind.FORGET}
+_NEVER = {Kind.UNKNOWN, Kind.CONTROL, Kind.QUIT, Kind.DELETE_NOTES, Kind.CLEAR_HISTORY, Kind.FORGET,
+          Kind.AGENT_TASK, Kind.AGENT_REDIRECT, Kind.AGENT_CONSENT, Kind.AGENT_RESUME,
+          Kind.AGENT_CANCEL, Kind.WORKFLOW_RESUME, Kind.ACCESSIBILITY_MODE, Kind.API_KEY,
+          Kind.SAVE_PASSWORD, Kind.ENTER_PASSWORD, Kind.FORGET_PASSWORD, Kind.WORKSPACE_TEST,
+          Kind.POWER, Kind.RECYCLE_BIN, Kind.CLOSE_ALL}
 # a sentence is finished only once the NEXT character arrives and is a space: while
 # streaming, "It costs 3." may still become "It costs 3.5 lakh."
 _SENTENCE_END = re.compile(r"[.!?।…]+[\"')\]]*\s")
@@ -216,6 +220,8 @@ class Assistant:
                 return "answer", full
             return "offline", ""
         if mode == "cmd":
+            if page_text or (cancel is not None and cancel.is_set()):
+                return "answer", self._say_local(speak, "I won't execute commands derived from screen content or an interrupted response.")
             self._remember(utterance, full.strip())
             lines = [ln for ln in full.splitlines() if re.match(r"^\s*DO\s*:", ln, re.I)]
             cmds = [validate_command(ln) for ln in lines[:_MAX_STEPS]]

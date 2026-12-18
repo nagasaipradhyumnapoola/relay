@@ -62,6 +62,14 @@ class Kind:
     PREV_ELEMENT = "prev_element"
     SPELL = "spell"
     SET_MODE = "set_mode"
+    ACCESSIBILITY_MODE = "accessibility_mode"
+    AGENT_TASK = "agent_task"
+    AGENT_STATUS = "agent_status"
+    AGENT_RESUME = "agent_resume"
+    AGENT_CANCEL = "agent_cancel"
+    AGENT_CONSENT = "agent_consent"
+    AGENT_REDIRECT = "agent_redirect"
+    WORKFLOW_RESUME = "workflow_resume"
     CAPABILITIES = "capabilities"
     # memory (L3/L5) voice operations
     REMEMBER = "remember"
@@ -702,6 +710,35 @@ def parse(utterance: str) -> Intent:
 
     if "emergency" in low:
         return I(Kind.CONTROL, command=Command.EMERGENCY_STOP)
+
+    access = r"(?:visually impaired|blind|accessibility|low vision)(?: mode)?"
+    m = re.fullmatch(r"(?:enable|activate|turn on|switch on|start) (?:the )?" + access, low)
+    if m or re.fullmatch(access + r" (?:on|enabled)", low):
+        return I(Kind.ACCESSIBILITY_MODE, state="on")
+    if re.fullmatch(r"(?:disable|deactivate|turn off|switch off|stop) (?:the )?" + access, low) or re.fullmatch(access + r" (?:off|disabled)", low):
+        return I(Kind.ACCESSIBILITY_MODE, state="off")
+    if re.fullmatch(r"(?:toggle|switch) (?:the )?" + access, low):
+        return I(Kind.ACCESSIBILITY_MODE, state="toggle")
+    if re.fullmatch(r"(?:is |what is |what's )?" + access + r"(?: status| on)?", low):
+        return I(Kind.ACCESSIBILITY_MODE, state="status")
+    if low in ("computer task status", "agent task status", "what is my computer task", "what are you doing in the computer task"):
+        return I(Kind.AGENT_STATUS)
+    if low in ("resume computer task", "continue computer task", "resume agent task"):
+        return I(Kind.AGENT_RESUME)
+    if low in ("cancel computer task", "stop computer task", "cancel agent task"):
+        return I(Kind.AGENT_CANCEL)
+    if low in ("continue workflow", "resume workflow", "continue task", "resume task"):
+        return I(Kind.WORKFLOW_RESUME)
+    if low in ("enable computer assistance", "allow screen assistance", "enable online screen assistance"):
+        return I(Kind.AGENT_CONSENT, state="on")
+    if low in ("disable computer assistance", "revoke screen assistance", "disable online screen assistance"):
+        return I(Kind.AGENT_CONSENT, state="off")
+    m = re.match(r"^(?:change computer task to|redirect computer task to|change agent task to)\s+(.+)$", raw, re.I)
+    if m:
+        return I(Kind.AGENT_REDIRECT, goal=m.group(1))
+    m = re.match(r"^(?:automate|computer task|start computer task|computer agent|use the computer to|do this for me)\s*[:,-]?\s+(.+)$", raw, re.I)
+    if m:
+        return I(Kind.AGENT_TASK, goal=m.group(1))
 
     # Explicit narration-mode change ("quiet mode", "set narration to detailed") is
     # matched before control words so "quiet mode" isn't caught by the "quiet" stop

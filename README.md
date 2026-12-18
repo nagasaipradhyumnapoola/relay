@@ -22,13 +22,21 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-blue" alt="Windows 10 | 11" />
   <img src="https://img.shields.io/badge/architecture-x64-informational" alt="x64" />
-  <img src="https://img.shields.io/badge/tests-478%20passed-brightgreen" alt="Tests" />
+  <img src="https://img.shields.io/badge/tests-regression%20suite-blue" alt="Regression suite" />
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License" />
   <img src="https://img.shields.io/badge/security-DPAPI%20Encrypted-purple" alt="DPAPI Security" />
   <img src="https://img.shields.io/badge/offline-100%25%20core-orange" alt="Offline Ready" />
 </p>
 
 ---
+
+## v0.4 — Adaptive computer tasks and accessibility
+
+- Say **"turn on visually impaired mode"** or use the floating palette toggle. Guided narration announces relevant screen, focus and dialog changes.
+- Say **"automate [goal]"** for adaptive tasks. The optional AI route must be configured and you must explicitly permit its limited screen context. Relay re-observes each action and pauses when a result is uncertain rather than claiming it succeeded.
+- Say **"pause"**, **"resume computer task"**, **"computer task status"**, **"change computer task to [new goal]"**, or **"cancel computer task"**.
+- Say **"continue workflow"** to continue a multi-step voice workflow after a confirmation or capture prompt. Built-in voice commands still work offline.
+- See the [frontier research, architecture and remaining gaps](docs/FRONTIER_AGENT_RESEARCH.md). Relay does not yet have measured Skydive/OSWorld parity.
 
 ## What is Relay?
 

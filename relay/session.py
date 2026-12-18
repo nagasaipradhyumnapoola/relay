@@ -69,6 +69,7 @@ _MEMORY_KINDS = {
 }
 _ACCESS_KINDS = {
     Kind.SET_MODE,
+    Kind.ACCESSIBILITY_MODE,
     Kind.READ_DIALOG,
     Kind.NEXT_ELEMENT,
     Kind.PREV_ELEMENT,
@@ -138,6 +139,9 @@ class Session:
         self.audio = audio  # headphone mode / audio devices (the live app)
         self._step_failed = False  # a skill couldn't do its part (multi-step runs)
         self._in_steps = False
+        self._chain_remaining: list[str] = []
+        self._chain_pause_requested = False
+        self._chain_ready = False
         self._answering = False
         self._answer_cancel = threading.Event()
         self._from_assistant = False
@@ -183,6 +187,12 @@ class Session:
         )
         self.verifier = Verifier(self.worker, self.journal)
         self.narration_mode = self.store.get_pref("narration_mode", default="quick")
+        self.accessibility_mode = self.store.get_pref("visually_impaired_mode", default="1") == "1"
+        self._ambient_last = 0.0
+        self._ambient_signature = ""
+        from relay.agent.desktop import DesktopAgent
+
+        self.desktop_agent = DesktopAgent(self)
         self.runner = TransparentRunner(
             self.executor,
             self.worker,
@@ -227,17 +237,32 @@ class Session:
         self._last_snapshot = None
         if self.bus is not None:
             def _on_perception_change(e):
-                if self.dictation or self._in_steps or getattr(self, "_answering", False):
-                    return
                 snap = self.worker.live
-                if snap is not None and self._last_snapshot is not None:
-                    from relay.narration.delta import diff
-                    lines = diff(self._last_snapshot, snap)
-                    if lines:
-                        prio = pol.Priority.CONFIRMATION if snap.dialogs else pol.Priority.BACKGROUND
-                        if pol.should_speak(prio, self.narration_mode):
-                            self.say(" ".join(lines[:2]), prio)
-                self._last_snapshot = snap
+                old, self._last_snapshot = self._last_snapshot, snap
+                if (not self.accessibility_mode or self.dictation or self._in_steps
+                        or getattr(self, "_answering", False) or snap is None or old is None):
+                    return
+                from relay.narration.delta import diff
+                lines = diff(old, snap)
+                # Existing screen readers already announce focus. Never speak over them.
+                if self.screen_reader.current()[0]:
+                    lines = [x for x in lines if not x.startswith("Focus is now")]
+                # Idle narration prioritises dialogs, focus/window changes and avoids
+                # reading every browser animation or background result aloud.
+                lines = [x for x in lines if x.startswith((
+                    "A dialog", "The dialog", "The password", "Focus is now",
+                    "You're now in", "No window", "The text", "Password text", "Protected text"))
+                    or x.endswith((" is checked.", " is unchecked.", " is selected.",
+                                   " is no longer selected.", " is enabled.", " is disabled.",
+                                   " is expanded.", " is collapsed.", " dialog closed."))]
+                if lines:
+                    msg = " ".join(lines[:2])
+                    now = time.monotonic()
+                    critical = any(x.startswith("A dialog") for x in lines)
+                    if msg == self._ambient_signature or (not critical and now-self._ambient_last < .75):
+                        return
+                    self._ambient_signature, self._ambient_last = msg, now
+                    self.say(msg, pol.Priority.CONFIRMATION if critical else pol.Priority.FOCUS)
 
             self.bus.subscribe("perception.change", _on_perception_change)
 
@@ -383,11 +408,18 @@ class Session:
         else:
             self.say(f"Starting {n} steps, beginning with {steps[0]}.", _REQ)
         results: list = []
+        self._chain_remaining = []
+        self._chain_pause_requested = False
+        self._chain_ready = False
+        uncertain_count = 0
         self._in_steps = True
         try:
             for k, step in enumerate(steps, 1):
                 if self.emergency.is_engaged or self.cancel.is_set():
-                    self.say(f"Stopped before step {k}.", _REQ)
+                    if self._chain_pause_requested:
+                        self._chain_remaining = steps[k-1:]
+                        self._chain_ready = True
+                    self.say(f"Stopped before step {k}." + (" Say continue workflow to resume." if self._chain_remaining else ""), _REQ)
                     break
                 if n >= 10 and k % 10 == 0 and k < n:
                     self.say(f"Step {k} of {n} complete.", _REQ)
@@ -400,8 +432,14 @@ class Session:
                     self._step_failed
                     or any(s in self._STOP_STATES for s in states)
                 )
-                waiting = self._pending is not None or self._offer is not None
-                if bad and (self._step_failed or not waiting):
+                waiting = self._pending is not None or self._offer is not None or self._capture is not None
+                uncertain = any(s in ("uncertain", "executed") for s in states)
+                if uncertain:
+                    uncertain_count += 1
+                if opening and uncertain and not waiting:
+                    self.say(f"I could not verify step {k} opened the intended window. I stopped before the remaining steps.", _REQ)
+                    break
+                if bad and not waiting:
                     rest = steps[k:]  # a failure is always reported first
                     self.say(
                         f"I stopped at step {k}, {step}, because it didn't work."
@@ -411,12 +449,9 @@ class Session:
                     break
                 if waiting:  # a yes/no or a confirmation phrase is due
                     if k < n:
-                        self.say(
-                            "When that's done, say the rest again: "
-                            + "; then ".join(steps[k:])
-                            + ".",
-                            _REQ,
-                        )
+                        self._chain_remaining = steps[k:]
+                        self._chain_ready = False
+                        self.say(f"I saved the remaining {len(self._chain_remaining)} steps. After answering, say continue workflow.", _REQ)
                     break
                 if k < n:
                     time.sleep(0.4)  # let the screen settle before the next step
@@ -432,13 +467,100 @@ class Session:
                         break
             else:
                 if n > 1:
-                    self.say(f"All {n} steps done.", _REQ)
+                    self.say(f"All {n} steps done." if not uncertain_count else
+                             f"Finished the {n} requested steps; {uncertain_count} had results I could not fully verify.", _REQ)
         finally:
             self._in_steps = False
         return results
 
+    def set_accessibility_mode(self, enabled: bool):
+        self.accessibility_mode = bool(enabled)
+        self.store.set_pref("visually_impaired_mode", "1" if enabled else "0")
+        if enabled:
+            # Guided narration is a helpful default when turning accessibility on.
+            self.narration_mode = self.runner.mode = "guided"
+        else:
+            self.narration_mode = self.runner.mode = "quick"
+        self.store.set_pref("narration_mode", self.narration_mode)
+        self._emit("accessibility.mode", {"enabled": self.accessibility_mode})
+        self.say("Visually impaired mode is on. I will announce screen changes, dialogs, and task progress."
+                 if enabled else "Visually impaired mode is off. Voice commands and required confirmations still work.", _REQ)
+
+    def _agent_permission(self, followup=None):
+        if self.store.get_pref("agent_screen_consent", default="0") == "1":
+            return followup() if followup else []
+        def approved():
+            self.store.set_pref("agent_screen_consent", "1")
+            self.say("Computer assistance enabled. You can revoke it by saying disable computer assistance.", _REQ)
+            return followup() if followup else []
+        self.ask_phrase("confirm computer assistance",
+                        "Computer tasks use your configured AI provider. I will share limited visible control labels and app context, not raw screenshots, passwords, field values, clipboard, or personal notes. The built-in offline commands do not require this.",
+                        approved)
+        return []
+
+    def _handle_agent(self, intent):
+        if intent.kind == Kind.AGENT_STATUS:
+            self.say(self.desktop_agent.status(), _REQ)
+            return []
+        if intent.kind == Kind.AGENT_CANCEL:
+            self.cancel.set()
+            self.desktop_agent.cancel()
+            self.say("Computer task cancelled.", _REQ)
+            return []
+        if intent.kind == Kind.AGENT_CONSENT:
+            if intent.get("state") == "off":
+                self.store.set_pref("agent_screen_consent", "0")
+                self.cancel.set()
+                self.desktop_agent.cancel()
+                self.say("Computer assistance is disabled. Offline voice commands still work.", _REQ)
+                return []
+            return self._agent_permission()
+        if self.assistant is None:
+            self.reload_assistant()
+        if self.assistant is None or not getattr(self.assistant, "router", None):
+            self.say("Computer tasks need a configured AI route. Offline commands still work; say help to hear them.", _REQ)
+            return []
+        if intent.kind == Kind.AGENT_RESUME:
+            return self._agent_permission(self.desktop_agent.resume)
+        if self.emergency.is_engaged:
+            self.say("Emergency stop is engaged. Say continue to clear it before starting a task.", _REQ)
+            return []
+        if intent.kind == Kind.AGENT_REDIRECT:
+            self.desktop_agent.cancel()
+        goal = intent.get("goal", "")
+        return self._agent_permission(lambda: self.desktop_agent.start(goal))
+
+    def resume_workflow(self):
+        if not self._chain_remaining:
+            self.say("There are no remaining workflow steps.", _REQ)
+            return []
+        if self._pending or self._offer or self._capture:
+            self.say("Please answer the pending question first.", _REQ)
+            return []
+        if self.emergency.is_engaged:
+            self.say("Emergency stop is active.", _REQ)
+            return []
+        if not self._chain_ready:
+            def confirmed():
+                self._chain_ready = True
+                return self.resume_workflow()
+            self.ask_phrase("confirm resume workflow", "The previous result was not independently verified. Check it before continuing.", confirmed)
+            return []
+        rest, self._chain_remaining = self._chain_remaining, []
+        self._chain_ready = False
+        self.cancel.clear()
+        self.say("Continuing the remaining workflow steps.", _REQ)
+        return self.run_steps(rest)
+
     # ---- dispatch ----
     def handle(self, utterance: str):
+        command = parse(utterance)
+        if command.kind == Kind.CONTROL and command.get("command") in (Command.EMERGENCY_STOP, Command.CANCEL_TASK, Command.PAUSE, Command.STOP_TALKING):
+            return self._handle_control(command.get("command"))
+        if command.kind == Kind.AGENT_CANCEL:
+            self._pending = self._offer = self._capture = None
+            self._chain_remaining = []
+            return self._handle_agent(command)
         if self._pending is not None:
             return self._resolve_pending(utterance)
         low = normalize(utterance)
@@ -448,11 +570,13 @@ class Session:
             if _YES.match(raw_low):
                 return action() or []
             if _NO.match(raw_low):
+                self._chain_remaining = []
                 self.say("Okay.", _REQ)
                 return []
         if self._capture is not None:
             consumer, self._capture = self._capture, None
             if re.search(r"\b(?:cancel|never\s?mind|abort|forget it)\b", low) and len(low.split()) <= 3:
+                self._chain_remaining = []
                 self.say("Okay, cancelled.", _REQ)
                 return []
             return consumer(utterance.strip()) or []
@@ -463,6 +587,14 @@ class Session:
             self.cancel.clear()
             self._answer_cancel.clear()
         if not self.dictation and not self._in_steps:
+            early = parse(utterance)
+            if early.kind in (Kind.AGENT_TASK, Kind.AGENT_REDIRECT, Kind.AGENT_STATUS, Kind.AGENT_RESUME,
+                              Kind.AGENT_CANCEL, Kind.AGENT_CONSENT):
+                return self._handle_agent(early)
+            if early.kind == Kind.WORKFLOW_RESUME:
+                return self.resume_workflow()
+            if early.kind == Kind.ACCESSIBILITY_MODE:
+                return self._handle_access(early)
             from relay.intent.compound import split_steps
 
             steps = split_steps(utterance)  # "open Notepad and type hello"
@@ -474,7 +606,7 @@ class Session:
             part = self._open_then_unknown(utterance)
             if part is not None:  # "open WhatsApp and send hi to Mom"
                 if self.assistant is not None and not self._from_assistant:
-                    return self.ask(utterance)  # the AI plans the whole thing
+                    return self._handle_agent(type(early)(Kind.AGENT_TASK, {"goal": utterance}, utterance))
                 self._step_failed = False
                 opened = self.handle(part[0])
                 if not self._step_failed:
@@ -526,7 +658,11 @@ class Session:
             return self.ask(intent.slots.get("text") or utterance)
         if intent.kind == Kind.SUMMARIZE:
             return self.skills.k_summarize(intent)
-        self.cancel.clear()
+        if not self._in_steps:
+            self.cancel.clear()
+        if self._in_steps and self.cancel.is_set() and intent.kind not in (Kind.CONTROL,):
+            self.step_failed()
+            return []
         handled = self.skills.handle(intent)
         if handled is not None:
             if intent.kind not in (
@@ -556,6 +692,8 @@ class Session:
                 self.offer(lambda: self.handle(phrase))
                 return []
             if self.assistant is not None and not self._from_assistant:
+                if re.match(r"^(?:please\s+)?(?:open|launch|switch|create|configure|change|navigate|find|write|make|organize|edit|fill|download|enable|disable|turn|set|show me how to operate)\b", utterance, re.I):
+                    return self._handle_agent(type(intent)(Kind.AGENT_TASK, {"goal": utterance}, utterance))
                 return self.ask(utterance)
             self.step_failed()
             self.say(
@@ -653,6 +791,8 @@ class Session:
         finally:
             done.set()
             self._answering = False
+        if self._answer_cancel.is_set() or self.emergency.is_engaged:
+            return []
         if kind == "command" and payload:
             self.say(f"I understood that as: {payload}.", _REQ)
             self._from_assistant = True
@@ -701,21 +841,8 @@ class Session:
         except Exception:
             pass
 
-        try:
-            # Inject relevant user preferences and notes into LLM assistant context
-            prefs = self.store.all_prefs()
-            if prefs:
-                pref_lines = [f"{p['key']}: {p['value']}" for p in prefs if not p["key"].startswith("note:")]
-                if pref_lines:
-                    ctx_parts.append("User preferences: " + "; ".join(pref_lines[:10]))
-            notes = self.notes.list(limit=5)
-            if notes:
-                note_lines = [n.get("text", "") for n in notes if n.get("text")]
-                if note_lines:
-                    ctx_parts.append("User notes/memories: " + "; ".join(note_lines))
-        except Exception:
-            pass
-
+        # Do not automatically upload notes, arbitrary preferences or task memory.
+        ctx_parts.append("Visually impaired mode is " + ("on." if self.accessibility_mode else "off."))
         return "\n".join(ctx_parts)
 
 
@@ -742,26 +869,40 @@ class Session:
         people actually answer — 'I confirm sending' — matches 'confirm send'). A casual
         'yeah', or 'send' alone, never matches."""
         tokens = re.findall(r"[a-z]+", normalize(utterance))
-        return all(any(t.startswith(w) for t in tokens) for w in phrase.split())
+        if any(t in {"not", "no", "never", "cancel", "don't", "dont", "abort"} for t in tokens) or "don't" in utterance.lower():
+            return False
+        expected = phrase.split()
+        return any(all(tokens[i+j].startswith(w) for j,w in enumerate(expected))
+                   for i in range(max(0,len(tokens)-len(expected)+1)))
 
     def _resolve_pending(self, utterance: str):
         p = self._pending
         low = utterance.lower().strip()
         norm = normalize(utterance)
-        if p.phrase in low or norm == p.phrase or self._says_phrase(utterance, p.phrase):
-            self._pending = None
-            self.say("Confirmed.", _CONF)
-            return [p.retry()]
-        if is_cancel(low):
-            self._pending = None
-            self.say("Cancelled — I won't do it.", _CONF)
-            return []
         if "emergency" in low:
             self._pending = None
+            self._chain_remaining = []
             return self._handle_control(Command.EMERGENCY_STOP)
+        if is_cancel(low) or re.search(r"\b(?:not|don't|dont|never)\s+(?:confirm|do|send|delete)\b", low):
+            self._pending = None
+            self._chain_remaining = []
+            self.say("Cancelled - I won't do it.", _CONF)
+            return []
+        if norm == p.phrase or self._says_phrase(utterance, p.phrase):
+            self._pending = None
+            self.say("Confirmed.", _CONF)
+            self._step_failed = False
+            result = p.retry()
+            out = result if isinstance(result, list) else ([] if result is None else [result])
+            self._chain_ready = not self._step_failed and not any(
+                getattr(r, "state", "") in ("failed", "uncertain", "cancelled", "awaiting_confirmation") for r in out)
+            if self._chain_remaining and not self._pending:
+                self.say("The other workflow steps are saved. Say continue workflow to proceed.", _REQ)
+            return out
         p.reprompts += 1
         if p.reprompts > 2:
             self._pending = None
+            self._chain_remaining = []
             self.say("Okay, cancelling that.", _CONF)
             return []
         self.say(f"To confirm, say {p.phrase}, or say cancel.", _CONF)
@@ -792,6 +933,12 @@ class Session:
             from relay.workflows import spoken_summary
 
             self.say(spoken_summary(), _REQ)
+        elif k == Kind.ACCESSIBILITY_MODE:
+            state = s.get("state", "status")
+            if state == "status":
+                self.say("Visually impaired mode is " + ("on." if self.accessibility_mode else "off."), _REQ)
+            else:
+                self.set_accessibility_mode(not self.accessibility_mode if state == "toggle" else state == "on")
         elif k == Kind.SET_MODE:
             mode = s["mode"]
             self.narration_mode = mode
@@ -1260,6 +1407,8 @@ class Session:
     def _handle_control(self, command: str | None):
         if command == Command.EMERGENCY_STOP:
             self.emergency.engage("user")
+            self.desktop_agent.cancel()
+            self._chain_remaining = []
             self.cancel.set()
             self._answer_cancel.set()
             self._pending = None
@@ -1271,6 +1420,8 @@ class Session:
                 pol.Priority.CRITICAL,
             )
         elif command == Command.CANCEL_TASK:
+            self.desktop_agent.cancel()
+            self._chain_remaining = []
             self.cancel.set()
             self._answer_cancel.set()
             self._pending = None
@@ -1285,6 +1436,7 @@ class Session:
             self._offer = None
             self._capture = None
         elif command == Command.PAUSE:
+            self._chain_pause_requested = True
             self.cancel.set()
             was = self.reader.stop()
             self.say(
@@ -1304,6 +1456,10 @@ class Session:
                 and self.last_activity == "reading"
             ):
                 self.reader.resume()
+            elif self.desktop_agent.task is not None and self.desktop_agent.task.state in ("paused", "waiting"):
+                return self._handle_agent(parse("resume computer task"))
+            elif self._chain_remaining:
+                return self.resume_workflow()
             else:
                 self.cancel.clear()
                 self.say("Okay.", _CONF)
@@ -1316,6 +1472,8 @@ class Session:
             self.executor.hotkey("alt", "left")
             self.say("Going back.", _CONF)
         elif command == Command.START_AGAIN:
+            self.desktop_agent.cancel()
+            self._chain_remaining = []
             self.cancel.set()
             self._pending = None
             self._offer = None

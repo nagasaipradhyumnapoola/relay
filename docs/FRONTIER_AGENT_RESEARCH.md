@@ -1,0 +1,51 @@
+# Relay 0.4: frontier computer-agent research and architecture
+
+Research checkpoint: 18 December 2026. The comparison is architectural, not a claim of equal task-success rates. Relay has not been evaluated on OSWorld or Windows Agent Arena.
+
+## Market frontier and gaps
+
+| Product / research | Frontier capability | Relay before 0.4 | Relay 0.4 and remaining gap |
+|---|---|---|---|
+| [OpenAI Skydive](https://openai.com/index/meet-skydive/) | Streaming screen and audio, quick action feedback, cooperative interruption and review | Mostly sequential fixed commands | Re-observation after each adaptive action, spoken progress and voice interruption; no persistent video/audio inference stream or equivalent latency result |
+| [Microsoft UFO2](https://www.microsoft.com/en-us/research/publication/ufo2-the-desktop-agentos/) | Windows-native GUI/API agents, app specialists, hybrid perception and coordination | UIA/OCR and local skills | Adaptive coordinator delegates narrow native skills and grounded controls; lacks app-specialist orchestration, isolated virtual desktops and speculative execution |
+| [Claude computer use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool) | Model-directed visual tools, including batches of input actions | Deterministic commands and LLM command lists | Strict structured single-action proposals, closed-loop observations; no general vision-model coordinate grounding or arbitrary input sets |
+| [UI-TARS Desktop](https://github.com/bytedance/ui-tars-desktop) | Multimodal visual grounding, desktop/browser and local/remote operators | Text OCR as a fallback | UIA-first with bounded OCR label fallback; OCR controls require the user's direct action; no VLM grounding |
+| [Windows Agent Arena](https://microsoft.github.io/WindowsAgentArena/) / [OSWorld](https://os-world.github.io/) | Repeatable real application tasks and independent execution-based scoring | In-repo mostly fixture-based suites | New closed-loop fixture tests; live application scoring remains a release-quality workstream |
+
+Skydive's published comparison uses OSWorld 2.1 and reports substantially lower completion time; that result cannot be compared directly against Relay's mocked tests. Relay's differentiator is Windows-first accessibility, spoken interaction, offline deterministic skills, and access to exact native semantic controls. These are design strengths, not measured superiority.
+
+## Implementation
+
+Two paths coexist. The original deterministic voice commands and ordered workflows run locally; unknown imperative goals and explicit "automate ..." requests can use the configured AI route following spoken opt-in.
+
+1. Capture a fresh, versioned foreground UI Automation observation.
+2. Rank task-relevant visible controls and project bounded labels/roles/states into per-observation IDs. When UIA is sparse, use local OCR for additional clues.
+3. Give the model only the goal, projected context, changed labels, and recent action receipts. The model must return exactly one JSON action.
+4. Validate the action schema, current control ID, foreground window, protected-field restrictions and permission engine. Re-observe immediately prior to acting. Autonomous UIA invokes require exact bounds/name/role and do not fall back to arbitrary coordinates.
+5. Use deterministic native APIs for installed-app launching/switching, authorized searches and save-as; otherwise use the grounded UIA/keyboard layer. Uncertain, sensitive, ambiguous or modal steps pause for human action rather than blindly retry.
+6. Poll a fresh observation and distinguish verified expected effects from generic observed changes and unverified outcomes. Announce deltas. Only report model-declared completion with current UIA evidence; it is not independent proof of the overall goal.
+7. Pause/cancel/redirect by voice; continue from a newly observed screen. Ordered workflows keep their remaining steps in RAM after a confirmation/capture instead of forcing the user to restate them.
+
+Limits: 30 attempts per task; a 180-second execution target per run, checked between model calls/actions; two repeated waits/invalid proposals and unchanged repeated actions stop. Network/OS operations in flight may take their own timeout. No persistent task credentials or unattended background task queue.
+
+## Voice-first accessibility
+
+- "Turn on visually impaired mode" (or "blind mode on") enables guided narration and ambient screen/dialog/focus updates.
+- "Turn off visually impaired mode" disables ambient narration while retaining all normal voice commands and safety prompts.
+- The floating palette includes the same persistent toggle.
+- "Automate open Notepad, create a new document and write a meeting agenda" starts adaptive planning after permission. Completion depends on model route and observable controls.
+- "Computer task status", "pause", "resume computer task", "change computer task to ...", "cancel computer task".
+- "Continue workflow" resumes saved deterministic steps. An uncertain preceding result explicitly requires a confirmation phrase.
+- "Disable computer assistance" revokes the optional screen-context permission; local voice commands still work.
+
+Privacy and safety: no raw screenshots, clipboard, arbitrary notes, credential fields, or UIA field values are sent by the adaptive agent. Limited user goal, app/window and visible label context do go to the configured provider and can contain personal information despite heuristic redaction. Use only with consent and a trusted provider. Screen labels are untrusted, and safety gates are deterministic. Dialogs, high-impact actions and OCR-only clicks require user control. This is not a security isolation boundary for untrusted apps; test with a non-sensitive Windows profile.
+
+## Remaining frontier milestones
+
+1. **Live evaluation**: exercise WAA-style Windows tasks with independent file/content assertions (Notepad, File Explorer, Edge, Word/Calc, Settings); track completion, false success, grounding errors, actions/minute, time-to-first-action, missed delta and spoken interruption latency. Add adversarial page instructions, duplicate controls, changing focus, dialogs, NVDA and low-vision user studies.
+2. **Hybrid visual grounding**: local VLM proposals tied to fresh screenshot regions, UIA cross-check, calibrated confidence; explicit approval for visually inferred uncertain actions. Add app-specific DOM/API adapters for browser and office files.
+3. **Streaming interaction**: adaptive capture rate, change-based frame encoding, incremental perception, low-latency streaming multimodal inference and concurrent barge-in. Measure actual end-to-end latency on typical Windows laptops.
+4. **Long-horizon reliability**: persisted non-sensitive checkpoints, independently verifiable goal predicates, environment rollback/recovery, app-specific workflow recipes and optional isolated workspace. Avoid speculative state-changing actions.
+5. **Accessible acceptance**: real screen reader compatibility, keyboard-accessible settings, voice onboarding and consent, hearing/speech accommodations, screen-reader-aware interruption, risk review with actual blind users.
+
+The release is a functional step toward frontier agents, not complete Skydive-equivalent autonomy.

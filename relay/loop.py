@@ -128,6 +128,11 @@ class Dispatcher:
         text = (text or "").strip()
         if not text:
             return
+        if self._busy.is_set() and text.lower().strip(".!?") in ("cancel computer task", "stop computer task", "cancel agent task"):
+            agent = getattr(self.session, "desktop_agent", None)
+            if agent and agent.active:
+                self.session.cancel.set()
+                agent.cancel()
         if immediate_control(text) is not None:
             try:
                 self.session.handle(text)  # flips flags / interrupts speech only
@@ -135,6 +140,10 @@ class Dispatcher:
                 log.warning("control command failed: %s", e)
             return
         if self._busy.is_set():
+            low = text.lower()
+            if low.startswith(("change computer task to ", "redirect computer task to ", "change agent task to ")) or low in ("cancel computer task", "stop computer task", "disable computer assistance"):
+                if getattr(self.session, "desktop_agent", None) and self.session.desktop_agent.active:
+                    self.session.cancel.set()
             try:
                 from relay.narration import policy as pol
 

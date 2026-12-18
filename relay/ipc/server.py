@@ -38,6 +38,9 @@ _FORWARD_EVENTS = {
     "reading.part",
     "reading.end",
     "reminder.due",
+    "agent.state",
+    "agent.receipt",
+    "accessibility.mode",
 }
 # Only these commands are accepted from the panel (all go through the safety pipeline).
 _ALLOWED_COMMANDS = {"handle", "set_mode", "onboard", "ping"}

@@ -178,6 +178,8 @@ class RelayApp:
                 on_toggle=lambda: self._palette_say(self.set_listening(not self.loop.enabled)),
                 on_talk=self.loop.push_to_talk,
                 on_quit=self._quit_requested,
+                on_accessibility=lambda: self.dispatcher.submit("toggle visually impaired mode"),
+                accessibility_enabled=lambda: self.session.accessibility_mode,
             )
         self.bus.subscribe(
             "voice.state", lambda e: setattr(self, "_voice_state", e.data.get("to", "idle"))
@@ -283,6 +285,8 @@ class RelayApp:
                 on_toggle=lambda: self._palette_say(self.set_listening(not self.loop.enabled)),
                 on_talk=self.loop.push_to_talk,
                 on_quit=self._quit_requested,
+                on_accessibility=lambda: self.dispatcher.submit("toggle visually impaired mode"),
+                accessibility_enabled=lambda: self.session.accessibility_mode,
             )
             self.palette.start()
         elif self.palette is not None:

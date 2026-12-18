@@ -56,9 +56,13 @@ class Palette:
         on_toggle: Callable[[], None],
         on_talk: Callable[[], None],
         on_quit: Callable[[], None],
+        on_accessibility: Callable[[], None] | None = None,
+        accessibility_enabled: Callable[[], bool] | None = None,
     ) -> None:
         self._status = status  # returns a key of STATES, polled
         self._on_toggle, self._on_talk, self._on_quit = on_toggle, on_talk, on_quit
+        self._on_accessibility = on_accessibility
+        self._accessibility_enabled = accessibility_enabled or (lambda: False)
         self._q: "queue.Queue[tuple[str, str]]" = queue.Queue()
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
@@ -144,6 +148,7 @@ class Palette:
             return b
 
         toggle = button("Off", self._on_toggle, 4)
+        access = button("Blind: on", self._on_accessibility, 10) if self._on_accessibility else None
         button("Talk", self._on_talk, 5)
         button("✕", self._on_quit, 2)
 
@@ -154,7 +159,7 @@ class Palette:
 
         # size and place: top centre of the main screen
         root.update_idletasks()
-        w, h = 640, root.winfo_reqheight()
+        w, h = max(720, root.winfo_reqwidth()), root.winfo_reqheight()
         x = (root.winfo_screenwidth() - w) // 2
         root.geometry(f"{w}x{h}+{x}+6")
 
@@ -222,6 +227,11 @@ class Palette:
                     light.itemconfigure(dot, fill=colour)
                     status.configure(text=line)
                     toggle.configure(text="On" if state == "off" else "Off")
+                except Exception:
+                    pass
+            if access is not None:
+                try:
+                    access.configure(text="Blind: on" if self._accessibility_enabled() else "Blind: off")
                 except Exception:
                     pass
             try:

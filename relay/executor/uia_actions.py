@@ -23,10 +23,12 @@ def _ua():
     return _AutomationClient.instance().IUIAutomation
 
 
-def _walk_find(name: str, role: str, bbox: tuple[int, int, int, int] | None):
+def _walk_find(name: str, role: str, bbox: tuple[int, int, int, int] | None, strict=False):
     import uiautomation as auto
 
     fg = auto.GetForegroundControl()
+    if fg is None and strict:
+        return None
     if fg is None:
         try:
             fg = auto.GetRootControl()
@@ -55,9 +57,11 @@ def _walk_find(name: str, role: str, bbox: tuple[int, int, int, int] | None):
         e = arr.GetElement(i)
         try:
             n = " ".join((e.CurrentName or "").split()).lower()
-            if want_name and n != want_name:
+            if (want_name or strict) and n != want_name:
                 continue
             r = e.CurrentBoundingRectangle
+            if strict and ((int(r.left), int(r.top), int(r.right), int(r.bottom)) != tuple(bbox or ()) or not e.CurrentIsEnabled or e.CurrentIsOffscreen or e.CurrentIsPassword):
+                continue
             if r.right - r.left <= 0 or r.bottom - r.top <= 0:
                 continue
             dist = (
@@ -67,15 +71,23 @@ def _walk_find(name: str, role: str, bbox: tuple[int, int, int, int] | None):
             )
         except Exception:
             continue
+        if strict and best is not None:
+            return None
         if best is None or dist < best_dist:
             best, best_dist = e, dist
     return auto.Control.CreateControlFromElement(best) if best is not None else None
 
 
-def invoke(name: str, role: str, bbox) -> bool:
-    ctrl = _walk_find(name, role, bbox)
+def invoke(name: str, role: str, bbox, strict=False, focus_only=False) -> bool:
+    ctrl = _walk_find(name, role, bbox, strict=True) if strict else _walk_find(name, role, bbox)
     if ctrl is None:
         return False
+    if focus_only:
+        try:
+            ctrl.SetFocus()
+            return True
+        except Exception:
+            return False
     try:
         ip = ctrl.GetInvokePattern()
         if ip is not None:

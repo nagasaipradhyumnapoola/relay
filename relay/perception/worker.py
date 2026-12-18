@@ -79,6 +79,13 @@ class _WorkerThread:
         try:
             import uiautomation as auto
 
+            # The dependency's colored logger calls Win32 console APIs even in a
+            # frozen GUI or when stdout is redirected. Avoid invalid console handles.
+            import sys
+            if sys.stdout is None or not getattr(sys.stdout, "isatty", lambda: False)():
+                from uiautomation import uiautomation as impl
+                impl.SetConsoleColor = lambda *args: False
+                impl.ResetConsoleColor = lambda *args: False
             auto.SetGlobalSearchTimeout(1.0)
             auto.TIME_OUT_SECOND = 1.0
         except Exception:
@@ -121,6 +128,7 @@ class UIAWorker:
         self._current: ScreenSnapshot | None = None
         self._worker: _WorkerThread | None = None
         self._lock = threading.Lock()
+        self._observe_lock = threading.RLock()
         self._monitor_stop = threading.Event()
         self._monitor: threading.Thread | None = None
 
@@ -140,9 +148,27 @@ class UIAWorker:
         """Take a fresh observation. Returns the snapshot, or None on timeout
         (worker restarted). Publishes ``perception.change`` when the structure
         changed vs the previous snapshot."""
-        worker = self._ensure_worker()
-        if worker.is_observing():
+        if not self._observe_lock.acquire(blocking=False):
             return self._current
+        try:
+            return self._observe_locked(timeout)
+        finally:
+            self._observe_lock.release()
+
+    def observe_fresh(self, timeout: float = 3.0) -> ScreenSnapshot | None:
+        """Wait for a new observation rather than return a stale concurrent result."""
+        import time
+        deadline = time.monotonic() + timeout
+        if not self._observe_lock.acquire(timeout=timeout):
+            return None
+        try:
+            remaining = deadline - time.monotonic()
+            return self._observe_locked(remaining) if remaining > 0 else None
+        finally:
+            self._observe_lock.release()
+
+    def _observe_locked(self, timeout: float) -> ScreenSnapshot | None:
+        worker = self._ensure_worker()
         self._version += 1
         version = self._version
         worker.set_observing(True)

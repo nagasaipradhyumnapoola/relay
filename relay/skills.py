@@ -55,6 +55,9 @@ HELP = {
         "A few examples: what time is it. Open WhatsApp. Search for today's weather. "
         "Read the page. Take a note. Remind me in ten minutes to call mom. "
         "What's on my screen. Stop, to interrupt me. Cancel, to stop a task. "
+        "Say turn on visually impaired mode for guided screen narration, or turn it off. "
+        "For unfamiliar multi-step tasks, say automate, followed by your goal. Say computer task status, "
+        "pause, resume computer task, change computer task to, or cancel computer task. "
         "Emergency stop, to halt everything. To close me, say quit Relay, or press "
         "Control Alt R again."
     ),

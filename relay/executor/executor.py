@@ -165,6 +165,22 @@ class Executor:
 
         return self._run(action, f"invoke {el.role} {el.name!r}", do)
 
+    def agent_invoke(self, el: UIElement, cancel, focus_only=False) -> ActionOutcome:
+        """Autonomous mode requires exact foreground UIA grounding; never falls back to coordinates."""
+        action = Action(kind="focus" if focus_only else "invoke", target_app=el.window_title,
+                        target_label=el.name, target_role=el.role, is_password_field=bool(
+                            el.states.get("is_password") or el.states.get("protected")))
+        def perform():
+            from relay.system.windows import foreground
+            window = foreground()
+            if cancel.is_set() or not window or (window.title or "") != el.window_title:
+                return False
+            return uia_actions.invoke(el.name, el.role, el.bbox, strict=True, focus_only=focus_only)
+        def do():
+            done, ok = self.worker.run(perform, timeout=3)
+            return bool(done and ok), "exact UIA action" if done and ok else "target could not be safely revalidated"
+        return self._run(action, "agent UIA " + el.role, do)
+
     def set_element_text(self, el: UIElement, text: str) -> ActionOutcome:
         is_pwd = bool(el.states.get("is_password") or el.states.get("protected"))
         action = Action(

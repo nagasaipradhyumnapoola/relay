@@ -216,7 +216,7 @@ class TransparentRunner:
                 results.append(StepResult(step.description, "cancelled"))
                 self._emit_task("cancelled")
                 break
-            r = self._run_step(step)
+            r = self._run_step(step, cancel=cancel)
             results.append(r)
             if r.state in ("failed", "awaiting_confirmation", "cancelled"):
                 self._emit_task(
@@ -231,7 +231,7 @@ class TransparentRunner:
         return results
 
     # --- per-step ---
-    def _run_step(self, step) -> StepResult:
+    def _run_step(self, step, cancel=None) -> StepResult:
         if step.kind == "answer":
             return self._answer(step)
 
@@ -239,6 +239,8 @@ class TransparentRunner:
         announce = step.payload.get("announce", f"I'm going to {step.description}.")
         if announce:
             self.say(announce, wait=True)  # announce before acting (wait)
+        if self._stopped(cancel):
+            return StepResult(step.description, "cancelled", "stopped before input")
         outcome, detail = self._act(step)
         if outcome == "AWAIT":  # needs spoken confirmation first
             return StepResult(step.description, "awaiting_confirmation", detail)
