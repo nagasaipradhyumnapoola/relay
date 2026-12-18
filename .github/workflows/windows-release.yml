@@ -1,0 +1,94 @@
+name: Publish Windows installer
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-release.yml'
+      - 'packaging/RelaySetup.cs'
+      - 'packaging/release_payload.py'
+permissions:
+  contents: write
+concurrency:
+  group: relay-windows-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r packaging/requirements.lock
+          python -m pip install -e ".[dev,voice,percept,daily]" pyinstaller
+      - name: Get distributable offline models
+        shell: pwsh
+        run: |
+          python -m relay --setup-models
+          if ($LASTEXITCODE -ne 0) { throw "Model setup failed" }
+      - name: Freeze Relay and create payload
+        shell: pwsh
+        run: |
+          python -m PyInstaller packaging/relay.spec --noconfirm --distpath "$PWD/dist" --workpath "$PWD/build"
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
+          New-Item -ItemType Directory -Force release | Out-Null
+          python packaging/release_payload.py release/relay-windows-x64.zip
+          if ($LASTEXITCODE -ne 0) { throw "Payload ZIP failed" }
+      - name: Compile single-file Windows installer
+        shell: pwsh
+        run: |
+          $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"
+          $source = (Get-Content packaging/RelaySetup.cs -Raw).Replace('__PACKAGE_VERSION__', $version)
+          $source | Set-Content -Encoding UTF8 release/RelaySetup.cs
+          $csc = "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+          $speech = Get-ChildItem "$env:WINDIR/Microsoft.NET/assembly/GAC_MSIL/System.Speech" -Filter System.Speech.dll -Recurse -File | Select-Object -First 1
+          if (-not $speech) { throw "System.Speech assembly missing" }
+          & $csc /nologo /target:exe /platform:x64 /optimize+ /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll "/reference:$($speech.FullName)" "/resource:$PWD/release/relay-windows-x64.zip,relay.payload.zip" "/out:$PWD/release/Relay-Setup.exe" "$PWD/release/RelaySetup.cs"
+          if ($LASTEXITCODE -ne 0) { throw "Installer compile failed" }
+          $installer = Get-Item release/Relay-Setup.exe
+          if ($installer.Length -lt 100MB) { throw "Installer is missing its runtime payload" }
+      - name: Extract installer and verify offline executable
+        shell: pwsh
+        run: |
+          $extract = "$env:RUNNER_TEMP/relay-extracted"
+          $p = Start-Process -WindowStyle Hidden -FilePath "$PWD/release/Relay-Setup.exe" -ArgumentList "--extract-to", $extract -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer extraction failed" }
+          $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-data"
+          $env:HF_HOME = "$env:RUNNER_TEMP/relay-hf"
+          $env:RELAY_OFFLINE = "1"
+          $env:HTTP_PROXY = "http://127.0.0.1:9"
+          $env:HTTPS_PROXY = "http://127.0.0.1:9"
+          foreach ($arg in @("--version", "--selftest", "--voice-selftest")) {
+            & "$extract/relay-cli.exe" $arg
+            if ($LASTEXITCODE -ne 0) { throw "Packaged Relay failed $arg" }
+          }
+      - name: Generate asset checksums
+        shell: pwsh
+        run: |
+          Get-FileHash release/Relay-Setup.exe,release/relay-windows-x64.zip | ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content -Encoding ascii release/SHA256SUMS.txt
+      - name: Publish verified release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"
+          $tag = "v$version"
+          $notes = "Windows 10/11 x64. Download Relay-Setup.exe (includes offline speech models and all app dependencies), run it, then press Ctrl+Alt+R. The installer is unsigned. Portable ZIP and SHA-256 checksums are also available. Installer extraction, core self-test and offline speech round trip passed in CI."
+          gh release view $tag --repo "$env:GITHUB_REPOSITORY" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag release/Relay-Setup.exe release/relay-windows-x64.zip release/SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title "Relay $version - Windows x64" --notes "$notes" --latest
+            if ($LASTEXITCODE -ne 0) { throw "Release creation failed" }
+          } else {
+            gh release upload $tag release/Relay-Setup.exe release/relay-windows-x64.zip release/SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Release asset upload failed" }
+            gh release edit $tag --repo "$env:GITHUB_REPOSITORY" --draft=false --prerelease=false --latest --title "Relay $version - Windows x64" --notes "$notes"
+            if ($LASTEXITCODE -ne 0) { throw "Release publication failed" }
+          }
+          gh release view $tag --repo "$env:GITHUB_REPOSITORY" --json url,assets
