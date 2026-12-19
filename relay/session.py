@@ -210,6 +210,8 @@ class Session:
         )
         self.runner.screen_narration = self.accessibility_mode
         self._reading_scope = None
+        self._reading_attention = None
+        self._reading_watch_stop = None
         self.reader = Reader(
             speak_part=self._speak_part,
             say=lambda t: self.say(t, _REQ),
@@ -243,11 +245,8 @@ class Session:
             def _on_perception_change(e):
                 snap = self.worker.live
                 old, self._last_snapshot = self._last_snapshot, snap
-                def tab_state(value):
-                    return tuple(sorted((e.name, e.stable_id) for e in value.elements
-                                        if e.role == "TabItem" and e.states.get("selected")))
-                if old and snap and (old.foreground_app, old.foreground_title, tab_state(old)) != (
-                        snap.foreground_app, snap.foreground_title, tab_state(snap)) :
+                from relay.reading.attention import identity, changed
+                if changed(identity(old),identity(snap)):
                     self._invalidate_screen_reading()
                     self.ctx.last_narrated = snap
                     self.ctx.references.clear()
@@ -258,6 +257,15 @@ class Session:
                     return
                 from relay.narration.delta import diff
                 lines = diff(old, snap)
+                # While a requested document is being read, incidental focus and
+                # control changes must not compete with that reading. Critical
+                # dialogs interrupt it instead of being queued behind paragraphs.
+                if self.reader.reading:
+                    critical_lines=[x for x in lines if x.startswith("A dialog opened")]
+                    if not critical_lines:
+                        return
+                    self.reader.stop()
+                    lines=critical_lines
                 # Existing screen readers already announce focus. Never speak over them.
                 if self.screen_reader.current()[0]:
                     lines = [x for x in lines if not x.startswith("Focus is now")]
@@ -322,8 +330,12 @@ class Session:
             return None
 
     def _invalidate_screen_reading(self):
-        if self._reading_scope is not None:
+        if getattr(self,"_reading_scope",None) is not None:
             self._reading_scope = None
+            self._reading_attention = None
+            stop=getattr(self,"_reading_watch_stop",None)
+            if stop is not None:
+                stop.set()
             self.reader.clear()
             if self.last_activity == "reading":
                 self.last_activity = ""
@@ -333,17 +345,55 @@ class Session:
         if self._reading_scope is not None and self.screen_scope() != self._reading_scope:
             self._invalidate_screen_reading()
             return False
+        from relay.reading.attention import identity,changed
+        expected=getattr(self,"_reading_attention",None)
+        if expected and changed(expected,identity(getattr(self.worker,"live",None))):
+            self._invalidate_screen_reading()
+            return False
         return True
 
     def start_reading(self, text: str, title: str = "", intro: bool = True, scope=None) -> None:
+        self._invalidate_screen_reading()
         self.reader.clear()
         self._reading_scope = scope
+        self._reading_attention = None
         if scope is not None and not self._reading_current():
             self.say("The active window changed. Say read the page again.", _REQ)
             return
         self.reader.load(text, title=title)
         self.last_activity = "reading"
+        if scope is not None:
+            from relay.reading.attention import identity
+            self._reading_attention=identity(self.worker.live)
+            self._start_reading_watch(scope)
         self.reader.read_all(intro=intro)
+
+    def _start_reading_watch(self,scope):
+        """Watch active reads even when a browser changes content in the same tab
+        without sending a focus event. Never enqueue text from the watcher."""
+        stop=threading.Event()
+        previous=getattr(self,"_reading_watch_stop",None)
+        if previous is not None:
+            previous.set()
+        self._reading_watch_stop=stop
+        def watch():
+            from relay.reading.attention import identity,changed
+            while not stop.wait(.65):
+                if self._reading_scope!=scope or self._reading_watch_stop is not stop:
+                    break
+                if self.screen_scope()!=scope:
+                    self._invalidate_screen_reading()
+                    break
+                snap=self.worker.observe_fresh(1.2)
+                if stop.is_set() or self._reading_watch_stop is not stop:
+                    break
+                current=identity(snap)
+                if current and (changed(self._reading_attention,current) or snap.dialogs):
+                    self._invalidate_screen_reading()
+                    break
+                if current and not self._reading_attention:
+                    self._reading_attention=current
+        threading.Thread(target=watch,daemon=True,name="reading-attention").start()
 
     def set_speech_rate(self, rate: float, persist: bool = True) -> None:
         self.speech_rate = max(0.6, min(2.2, rate))
@@ -525,8 +575,10 @@ class Session:
         # Flush pending screen speech and discard the old reading cursor immediately.
         if not enabled:
             self._answer_cancel.set()
-            self.reader.clear()
-            self._reading_scope = None
+            if getattr(self,"_reading_scope",None) is not None:
+                self._invalidate_screen_reading()
+            else:
+                self.reader.clear()
             self._interrupt_speech()
             self.ctx.last_narrated = None
             self.ctx.references.clear()
@@ -600,9 +652,9 @@ class Session:
         if self.emergency.is_engaged:
             self.say("Emergency stop is engaged. Say continue to clear it before starting a task.", _REQ)
             return []
-        if intent.kind == Kind.AGENT_REDIRECT:
-            self.desktop_agent.cancel()
         goal = intent.get("goal", "")
+        if intent.kind == Kind.AGENT_REDIRECT:
+            return self._agent_permission(lambda: self.desktop_agent.redirect(goal))
         return self._agent_permission(lambda: self.desktop_agent.start(goal))
 
     def resume_workflow(self):
@@ -1612,6 +1664,7 @@ class Session:
 
     def close(self) -> None:
         self.cancel.set()
+        self._invalidate_screen_reading()
         self.local_runtime.close()
         self.reminders.stop()
         self.worker.stop()

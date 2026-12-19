@@ -30,6 +30,14 @@
 
 ---
 
+## v0.6 — Cross-application continuity and attentive reading
+
+- Exact running-window references supplement installed app names; same-title windows are distinguished by their native window handles. Task-local captures carry exact non-sensitive source text into an explicitly named local editor without exposing the text to a provider or a model prompt.
+- Tasks retain brief subgoal checkpoints and non-repeatable action receipts across pauses. Goal redirection starts from a fresh observation; previously captured content is reused only when explicitly referenced.
+- Fresh local screenshots support normalized visual target proposals for icon and canvas surfaces; native semantic controls take priority. Pixel-only navigation requires a spoken confirmation, changed-pixel and window-ownership checks, and a fresh outcome observation. Sensitive targets remain blocked.
+- Scoped reading watches document content and selected tabs, even when a browser reuses the same title. Switching or changing a document invalidates the old cursor; transient UI noise does not interrupt an explicit read. Blind mode off immediately flushes automatic narration.
+- The release includes an independently scored **BENCHMARK_RESULTS.json** for a small, opt-in live Windows acceptance suite. Its checks examine actual Notepad file contents, visual canvas events, and stale reading cursor invalidation. Skipped or failed tasks are not passes. This is not an OSWorld score or proof of frontier parity.
+
 ## v0.5 — No-configuration AI and focused accessibility
 
 - The Windows installer bundles speech and the Apache-2.0 Qwen3-VL 2B local vision-language model with the llama.cpp CPU runtime. No account, personal key, or model download is needed to start. First AI requests may be slower while the model loads.

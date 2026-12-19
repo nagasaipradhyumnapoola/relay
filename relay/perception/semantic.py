@@ -79,11 +79,14 @@ class ScreenSnapshot:
     # True when UIA gave nothing useful (candidate for OCR fallback). Honesty:
     # callers must not claim to "see" an element that was never observed.
     uia_available: bool = True
+    foreground_hwnd: int = 0
 
     def fingerprint(self) -> str:
         """Stable hash of the meaningful structure (element identity + focus +
         foreground), independent of observation_version, for change detection."""
         stable = {
+            "hwnd": self.foreground_hwnd,
+            "app": self.foreground_app,
             "fg": self.foreground_title,
             "focus": (self.focus.name, self.focus.role, self.focus.value) if self.focus else None,
             "els": sorted(

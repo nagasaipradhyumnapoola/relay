@@ -130,6 +130,14 @@ class Dispatcher:
             return
         from relay.intent import Kind, parse
         intent = parse(text)
+        if intent.kind==Kind.AGENT_STATUS:
+            # Status is read-only and should be answered during a long model call,
+            # rather than left behind the task in the dispatcher queue.
+            try:
+                self.session._handle_agent(intent)
+            except Exception as e:
+                log.warning("task status failed: %s",type(e).__name__)
+            return
         if intent.kind == Kind.ACCESSIBILITY_MODE and intent.get("state") != "status":
             try:
                 self.session._handle_access(intent)

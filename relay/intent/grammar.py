@@ -742,6 +742,14 @@ def parse(utterance: str) -> Intent:
 
     if low in ("describe screen visually", "describe the screen visually", "describe the image on screen", "what is on screen visually"):
         return I(Kind.AGENT_TASK, goal="Describe the current screen visually")
+    # Natural requests spanning two apps must reach the adaptive task controller
+    # before the single-command clipboard/typing grammar consumes them.
+    if re.match(r"^(?:please\s+)?(?:copy|transfer|extract|collect|capture)\b",low) and re.search(
+            r"\b(?:into|to|in)\b.*\b(?:notepad|wordpad|word|excel|libreoffice|writer|calc)\b",low):
+        return I(Kind.AGENT_TASK,goal=raw)
+    if re.match(r"^(?:please\s+)?(?:visually\s+)?(?:click|select)\b",low) and re.search(
+            r"\b(?:visually|canvas|unlabelled|unlabeled|icon|picture)\b",low):
+        return I(Kind.AGENT_TASK,goal=raw)
     # Explicit narration-mode change ("quiet mode", "set narration to detailed") is
     # matched before control words so "quiet mode" isn't caught by the "quiet" stop
     # command. Excluded when it's a "remember ... narration" preference.

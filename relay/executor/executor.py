@@ -273,6 +273,19 @@ class Executor:
 
         return self._run(action, f"click ({x},{y})", do)
 
+    def agent_visual_click(self, hwnd, point, label, cancel, revalidate):
+        """Called only after explicit phrase approval; recheck the exact visual
+        frame at the executor boundary immediately before injecting a click."""
+        from relay.perception.vision import point_owned
+        action = Action(kind="click", target_label=label, target_role="visual control")
+        def do():
+            if (cancel.is_set() or self._input_blocked() or not revalidate() or
+                    cancel.is_set() or not point_owned(hwnd,point)):
+                return False,"Visual target moved or is no longer foreground. No click sent."
+            self.input.click(*point)
+            return True,"Confirmed visual click sent to the revalidated foreground window."
+        return self._run(action,"confirmed visual click",do)
+
     # --- everyday system actions (same gate + journal as everything else) ------
     def launch_entry(self, entry, launcher=None) -> ActionOutcome:
         """Launch an installed app from the Start-menu catalog (classic or Store)."""

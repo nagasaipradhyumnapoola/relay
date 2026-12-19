@@ -212,6 +212,7 @@ def _main(argv: list[str] | None = None) -> int:
     p.add_argument("--version", action="version", version=f"relay {__version__}")
     p.add_argument("--selftest", action="store_true", help="verify core wiring and exit")
     p.add_argument("--local-ai-selftest", action="store_true", help="test bundled offline multimodal model")
+    p.add_argument("--live-benchmark", metavar="REPORT_JSON", help="opt-in independently scored Windows benchmark (disposable desktop only)")
     p.add_argument(
         "--voice-selftest",
         action="store_true",
@@ -341,6 +342,9 @@ def _main(argv: list[str] | None = None) -> int:
     if args.local_ai_selftest:
         from relay.llm.selftest import selftest
         return selftest()
+    if args.live_benchmark:
+        from relay.agent.live_benchmark import run
+        return run(args.live_benchmark)
     if args.selftest:
         return _selftest()
     if args.voice_selftest:

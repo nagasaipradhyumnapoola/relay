@@ -1691,8 +1691,9 @@ class Skills:
     def _document(self):
         from relay.perception import text as ptext
 
-        query = getattr(self.s.ctx, "recent_query", "") if hasattr(self.s, "ctx") else ""
-        val, ok = self.s.worker.run(lambda: ptext.clean_content_text(query=query), timeout=8.0)
+        # Reading a current document is in document order, not ranked by an older
+        # search query that may belong to a different tab.
+        val, ok = self.s.worker.run(ptext.clean_content_text, timeout=8.0)
         title, body = val if ok and val else ("", "")
         if not body:
             val, ok = self.s.worker.run(ptext.document_text, timeout=8.0)
@@ -1710,6 +1711,8 @@ class Skills:
                 f"English rather than {lang.capitalize()}."
             )
         scope = self.s.screen_scope()
+        from relay.reading.attention import identity,changed
+        initial=identity(self.s.worker.observe_fresh(2.0))
         self.say("Getting the text.", pol.Priority.FOCUS)
         title, body = self._document()
         if not body:
@@ -1721,7 +1724,8 @@ class Skills:
         if not body:
             self.say("I couldn't find any text to read on this screen.")
             return
-        if scope != self.s.screen_scope():
+        current=identity(self.s.worker.observe_fresh(2.0))
+        if scope != self.s.screen_scope() or changed(initial,current):
             self.say("The active tab changed. Say read the page again.")
             return
         self.s.start_reading(body, title=_short_title(title), scope=scope)

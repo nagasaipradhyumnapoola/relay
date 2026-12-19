@@ -71,8 +71,6 @@ def active_document():
         # Chromium may expose inactive documents with stale nonzero bounds. Prefer
         # the document whose accessible name matches the foreground window title.
         matching = [e for e in docs if (name := (e.CurrentName or "").strip().casefold()) and name in title]
-        if matching:
-            return max(matching, key=_area)
         try:
             focus = auto.GetFocusedControl()
             node = focus
@@ -88,6 +86,8 @@ def active_document():
                 node = node.GetParentControl()
         except Exception:
             pass
+        if len(matching)==1:
+            return matching[0]
         return docs[0] if len(docs) == 1 else None
     # Native editors may expose Edit instead of Document. Do not use omnibox text.
     if _is_browser(fg):
@@ -99,7 +99,15 @@ def active_document():
                 edits.append(e)
         except Exception:
             continue
-    return max(edits, key=_area) if edits else None
+    try:
+        focus=auto.GetFocusedControl()
+        if focus is not None:
+            for candidate in edits:
+                if _ua().CompareElements(candidate,focus.Element):
+                    return candidate
+    except Exception:
+        pass
+    return edits[0] if len(edits)==1 else None
 
 
 def _is_browser(fg):
@@ -233,8 +241,7 @@ def clean_content_text(query: str = "", max_chars: int = MAX_TEXT) -> tuple[str,
         low = ln.lower()
         if (
             low in _HEADER_CHROME
-            or any(c in low for c in ("cookie", "terms of", "privacy policy", "accept all", "navigation bar", "nav bar"))
-            or any(low.startswith(c) for c in ("skip to", "manage cookies", "navigation"))
+            or (len(low)<100 and any(low.startswith(c) for c in ("cookie settings", "cookie policy", "terms of service", "privacy policy", "accept all cookies", "navigation bar", "nav bar", "skip to", "manage cookies")))
         ):
             continue
         cleaned_lines.append(ln)

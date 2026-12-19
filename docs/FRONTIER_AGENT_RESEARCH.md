@@ -1,4 +1,4 @@
-# Relay 0.4–0.5: frontier computer-agent research and architecture
+# Relay 0.4–0.6: frontier computer-agent research and architecture
 
 Research checkpoint: 18 December 2026; implementation update: 19 December 2026. The comparison is architectural, not a claim of equal task-success rates. Relay has not been evaluated on OSWorld or Windows Agent Arena.
 
@@ -42,6 +42,16 @@ Measure completion rate, error rate, false-completion rate, number of unsafe att
 
 ## Implementation
 
+### v0.6 implementation update
+
+The adaptive agent now carries a task-scoped RAM workspace with exact non-sensitive capture slots (never raw values in provider prompts), source provenance, checkpoint summaries, persistent per-task attempted-action fingerprints, and explicit target-window IDs bound to verified HWND/app/title. An exact transfer goes only into a currently focused editable field in a local editor that the user explicitly named. Duplicate or unverified actions are not blindly retried after pause. Normal redesign requests may redirect a task while preserving only explicitly referenced captures.
+
+Local screenshot grounding now permits normalized visual proposals for icon/canvas surfaces. The agent attempts native UIA grounding first. A point-only proposal needs a spoken phrase, current window identity, stable local pixel patch and coarse context, client-area ownership, and an independent re-observation. High-consequence and protected controls remain outside autonomous operation. The model is not an arbitrary coordinate executor.
+
+Reading attention keys active window, selected tabs and document revision. A short background monitor checks same-title content changes while reading and clears old speech/cursor state on change; ordinary focus chrome does not interrupt a requested reading. No auto-reading when the toggle is off.
+
+The live acceptance harness is opt-in for a disposable interactive Windows desktop. It uses the actual bundled model, Edge, Notepad and local test fixtures; the score oracle reads actual file contents, receives canvas events, and checks old-reading invalidation. **BENCHMARK_RESULTS.json** records failures and skips, not model claims. It is intentionally small; broad independent WAA/OSWorld and human accessibility evaluation remain necessary. See `relay-cli.exe --live-benchmark REPORT_JSON` with `RELAY_BENCHMARK_DISPOSABLE=1` only on a disposable desktop.
+
 ### v0.5 implementation update
 
 The Windows package now targets zero configuration: the pinned Qwen3-VL 2B Instruct model, vision projector and llama.cpp CPU runtime are bundled alongside the existing offline speech models. See [Qwen's model repository](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF) and [llama.cpp](https://github.com/ggml-org/llama.cpp). The runtime binds to loopback and uses a random per-process credential. No personal API key is required; optional external providers are configured in a small settings dialog and route separately. This is a small offline model, not a streaming frontier model.
@@ -60,7 +70,7 @@ Two paths coexist. The original deterministic voice commands and ordered workflo
 6. Poll a fresh observation and distinguish verified expected effects from generic observed changes and unverified outcomes. Announce deltas only while visually impaired mode is on. Only report model-declared completion with current UIA evidence; it is not independent proof of the overall goal.
 7. Pause/cancel/redirect by voice; continue from a newly observed screen. Ordered workflows keep their remaining steps in RAM after a confirmation/capture instead of forcing the user to restate them.
 
-Limits: 30 attempts per task; a 180-second execution target per run, checked between model calls/actions; two repeated waits/invalid proposals and unchanged repeated actions stop. Network/OS operations in flight may take their own timeout. No persistent task credentials or unattended background task queue.
+Limits: 65 attempts per task; a 420-second execution target per run, checked between model calls/actions; two repeated waits/invalid proposals and unchanged repeated actions stop. Network/OS operations in flight may take their own timeout. No persistent task credentials or unattended background task queue.
 
 ## Voice-first accessibility
 

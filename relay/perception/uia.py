@@ -369,6 +369,7 @@ def observe(observation_version: int) -> ScreenSnapshot:
         pass
     user32 = ctypes.windll.user32
     screen_area = user32.GetSystemMetrics(0) * user32.GetSystemMetrics(1)
+    initial_hwnd = int(user32.GetForegroundWindow() or 0)
 
     fg = auto.GetForegroundControl()
     if fg is None or getattr(fg, "ClassName", "") == "#32769":
@@ -468,6 +469,10 @@ def observe(observation_version: int) -> ScreenSnapshot:
     except Exception:
         selection = ""
 
+    # A window can change while a slow provider enumerates its tree. Never
+    # attach an old accessibility tree to the new foreground window.
+    if initial_hwnd != int(user32.GetForegroundWindow() or 0):
+        return ScreenSnapshot(observation_version, uia_available=False)
     return ScreenSnapshot(
         observation_version=observation_version,
         foreground_app=app,
@@ -477,4 +482,5 @@ def observe(observation_version: int) -> ScreenSnapshot:
         dialogs=dialogs,
         selection=selection,
         uia_available=bool(numbered or focus_el or title),
+        foreground_hwnd=initial_hwnd,
     )

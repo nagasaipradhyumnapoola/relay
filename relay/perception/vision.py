@@ -1,32 +1,103 @@
-"""Foreground-only visual capture for the owned, local multimodal model."""
+"""Foreground visual grounding; pixels are held in RAM and processed locally."""
 from __future__ import annotations
 import base64
 import io
+import time
+from dataclasses import dataclass
 
 
-def capture_image(snapshot):
-    """Return a small JPEG data URL; never capture the whole monitor or write a file.
+@dataclass
+class VisualFrame:
+    hwnd: int
+    app: str
+    title: str
+    rect: tuple[int, int, int, int]
+    image: object
+    captured_at: float
 
-    The caller must verify the route belongs to LocalRuntime before invoking this.
-    No capture on protected surfaces, mismatching windows, or unavailable capture.
-    """
+    def data_url(self):
+        out = io.BytesIO()
+        self.image.save(out, "JPEG", quality=82)
+        return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode("ascii")
+
+    def point(self, x: int, y: int):
+        if type(x) is not int or type(y) is not int or not (15 <= x <= 985 and 15 <= y <= 985):
+            return None
+        l,t,r,b = self.rect
+        return l+round((r-l-1)*x/1000), t+round((b-t-1)*y/1000)
+
+    def same_target(self, other, x: int, y: int):
+        if (not other or self.point(x,y) is None or self.hwnd != other.hwnd or
+                (self.app,self.title,self.rect,self.image.size) !=
+                (other.app,other.title,other.rect,other.image.size)):
+            return False
+        from PIL import ImageChops, ImageStat
+        w,h = self.image.size
+        px,py = round((w-1)*x/1000),round((h-1)*y/1000)
+        radius = max(18,min(w,h)//25)
+        box = (max(0,px-radius),max(0,py-radius),min(w,px+radius+1),min(h,py+radius+1))
+        patch = ImageChops.difference(self.image.crop(box),other.image.crop(box))
+        mean = sum(ImageStat.Stat(patch).mean)/3
+        gray = patch.convert("L")
+        changed = sum(gray.histogram()[24:])/max(1,gray.width*gray.height)
+        coarse=ImageChops.difference(self.image.resize((64,64)),other.image.resize((64,64)))
+        context_mean=sum(ImageStat.Stat(coarse).mean)/3
+        return mean <= 2.5 and changed <= .025 and context_mean<=5
+
+
+def capture_frame(snapshot):
     try:
+        import ctypes
+        from ctypes import wintypes
         from relay.system.windows import foreground
         from relay.perception.ocr import _capture_window_printwindow
         from relay.agent.desktop import _protected, _unsafe_app
-        from PIL import Image
-        if snapshot is None or _protected(snapshot.focus) or _unsafe_app(snapshot):
+        from PIL import Image, ImageStat
+        if snapshot is None or snapshot.dialogs or _protected(snapshot.focus) or _unsafe_app(snapshot):
             return None
         window = foreground()
-        if not window or window.title != snapshot.foreground_title or window.app != snapshot.foreground_app:
+        if (not window or (snapshot.foreground_hwnd and window.hwnd != snapshot.foreground_hwnd)
+                or window.title != snapshot.foreground_title or window.app != snapshot.foreground_app):
             return None
+        rect = wintypes.RECT()
+        if not ctypes.windll.user32.GetWindowRect(window.hwnd, ctypes.byref(rect)):
+            return None
+        bounds=(rect.left,rect.top,rect.right,rect.bottom)
         image = _capture_window_printwindow(window.hwnd)
         latest = foreground()
-        if image is None or latest is None or (latest.hwnd, latest.title) != (window.hwnd, window.title):
+        if image is None or latest is None or (latest.hwnd, latest.app, latest.title) != (window.hwnd, window.app, window.title):
             return None
+        if image.size != (bounds[2]-bounds[0],bounds[3]-bounds[1]):
+            return None
+        image=image.convert("RGB")
         image.thumbnail((1280, 900), Image.Resampling.LANCZOS)
-        out = io.BytesIO()
-        image.convert("RGB").save(out, "JPEG", quality=78)
-        return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode("ascii")
+        if max(ImageStat.Stat(image).stddev)<1:
+            return None
+        return VisualFrame(window.hwnd,window.app,window.title,bounds,image,time.monotonic())
     except Exception:
         return None
+
+
+def capture_image(snapshot):
+    frame=capture_frame(snapshot)
+    return frame.data_url() if frame else None
+
+
+def point_owned(hwnd: int, point: tuple[int,int]) -> bool:
+    """A visual click must not hit another window or an overlay."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u=ctypes.windll.user32
+        u.WindowFromPoint.argtypes=[wintypes.POINT]
+        u.WindowFromPoint.restype=wintypes.HWND
+        u.GetAncestor.argtypes=[wintypes.HWND,wintypes.UINT]
+        u.GetAncestor.restype=wintypes.HWND
+        hit=u.WindowFromPoint(wintypes.POINT(*point))
+        rect=wintypes.RECT();origin=wintypes.POINT(0,0)
+        if not u.GetClientRect(hwnd,ctypes.byref(rect)) or not u.ClientToScreen(hwnd,ctypes.byref(origin)):
+            return False
+        in_client=origin.x<=point[0]<origin.x+rect.right and origin.y<=point[1]<origin.y+rect.bottom
+        return bool(in_client and hit and int(u.GetAncestor(hit,2) or 0)==hwnd and int(u.GetForegroundWindow() or 0)==hwnd)
+    except Exception:
+        return False

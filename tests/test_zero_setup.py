@@ -106,7 +106,7 @@ def test_cloud_agent_does_not_receive_screenshot(monkeypatch):
     session=NS(assistant=NS(router=router),uses_local_ai=lambda:False,cancel=threading.Event())
     agent=DesktopAgent(session)
     agent.task=NS(goal="describe screen visually",receipts=[])
-    monkeypatch.setattr("relay.perception.vision.capture_image",Mock(side_effect=AssertionError("cloud pixel leak")))
+    monkeypatch.setattr("relay.perception.vision.capture_frame",Mock(side_effect=AssertionError("cloud pixel leak")))
     frame=Frame.build(ScreenSnapshot(1,"app.exe","Demo"),"describe")
     assert agent._decide(frame,None)["action"]=="wait"
     assert isinstance(router.stream.call_args.args[0][-1]["content"],str)
@@ -117,7 +117,7 @@ def test_local_agent_attaches_foreground_image(monkeypatch):
     session=NS(assistant=NS(router=router),uses_local_ai=lambda:True,cancel=threading.Event())
     agent=DesktopAgent(session)
     agent.task=NS(goal="describe screen visually",receipts=[])
-    monkeypatch.setattr("relay.perception.vision.capture_image",lambda snap:"data:image/jpeg;base64,YQ==")
+    monkeypatch.setattr("relay.perception.vision.capture_frame",lambda snap:NS(data_url=lambda:"data:image/jpeg;base64,YQ=="))
     frame=Frame.build(ScreenSnapshot(1,"app.exe","Demo"),"describe")
     agent._decide(frame,None)
     parts=router.stream.call_args.args[0][-1]["content"]
