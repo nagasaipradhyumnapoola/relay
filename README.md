@@ -30,6 +30,14 @@
 
 ---
 
+## v0.7 — Faster, verified task sessions and stronger reading attention
+
+- **Local exact-action fast path:** say `automate click Next then click Preview` or `copy selected text into the open Notepad window`. Exact user-authored sequences skip model inference, use unique UIA targets, re-observe before each action, and retain the step cursor on pause. Ambiguous or unavailable targets stop rather than guess. Cross-app transfers bind to the exact verified destination window.
+- **More responsive adaptive planner:** compact redacted semantic observations, strict completed-stream validation, stale-target recovery, semantic repeat protection and task-local content-free timing counters. Normal mode no longer waits for incidental action speech; accessibility mode retains spoken previews and safety decisions.
+- **Attentive reading:** coalesced native accessibility events reduce event storms; the reading cursor is invalidated when the full readable document changes, even beyond its truncated UI preview. Two missing full-content observations stop a stale read rather than continuing indefinitely.
+- **Measured, not presumed:** `PLANNER_RESULTS.json` scores the actual local model against generated multi-step semantic and visual fixtures and reports time per step. `BENCHMARK_RESULTS.json` is separate and scores real Windows UI effects where an interactive desktop is available. Synthetic results are not real Windows automation results or proof of Skydive parity.
+- The same free unsigned Windows installer bundles all models. The default local model remains CPU-based Qwen3-VL 2B, not a frontier streaming speech/vision model.
+
 ## v0.6 — Cross-application continuity and attentive reading
 
 - Exact running-window references supplement installed app names; same-title windows are distinguished by their native window handles. Task-local captures carry exact non-sensitive source text into an explicitly named local editor without exposing the text to a provider or a model prompt.

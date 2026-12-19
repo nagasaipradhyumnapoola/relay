@@ -26,6 +26,13 @@ EVENT_OBJECT_FOCUS = 0x8005
 EVENT_OBJECT_STATECHANGE = 0x800A
 EVENT_OBJECT_NAMECHANGE = 0x800C
 EVENT_OBJECT_VALUECHANGE = 0x800E
+EVENT_OBJECT_SHOW = 0x8002
+EVENT_OBJECT_HIDE = 0x8003
+EVENT_OBJECT_SELECTION = 0x8006
+_RELEVANT = {EVENT_SYSTEM_FOREGROUND,EVENT_SYSTEM_ALERT,EVENT_SYSTEM_DIALOGSTART,
+             EVENT_SYSTEM_DIALOGEND,EVENT_OBJECT_FOCUS,EVENT_OBJECT_STATECHANGE,
+             EVENT_OBJECT_NAMECHANGE,EVENT_OBJECT_VALUECHANGE,EVENT_OBJECT_SHOW,
+             EVENT_OBJECT_HIDE,EVENT_OBJECT_SELECTION}
 
 WINEVENT_OUTOFCONTEXT = 0x0000
 WINEVENT_SKIPOWNPROCESS = 0x0002
@@ -50,7 +57,8 @@ class WinEventMonitor:
         self._debounce_s = debounce_s
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
-        self._debounce_timer: Optional[threading.Timer] = None
+        self._signal = threading.Event()
+        self._dispatch_thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self._hook = None
         self._hook_proc = None  # prevent GC of callback pointer
@@ -71,12 +79,25 @@ class WinEventMonitor:
         return self._active
 
     def _trigger_debounced(self) -> None:
+        if self._stop_event.is_set():
+            return
         with self._lock:
-            if self._debounce_timer is not None:
-                self._debounce_timer.cancel()
-            self._debounce_timer = threading.Timer(self._debounce_s, self._fire_change)
-            self._debounce_timer.daemon = True
-            self._debounce_timer.start()
+            if self._dispatch_thread is None or not self._dispatch_thread.is_alive():
+                self._dispatch_thread=threading.Thread(target=self._dispatch,name="winevent-coalesce",daemon=True)
+                self._dispatch_thread.start()
+        self._signal.set()
+
+    def _dispatch(self):
+        # One persistent dispatcher, not a Timer thread per WinEvent. Fixed
+        # coalescing windows prevent continuous animations from starving reads.
+        while not self._stop_event.is_set():
+            if not self._signal.wait(.2):
+                continue
+            self._signal.clear()
+            if self._stop_event.wait(self._debounce_s):
+                break
+            self._signal.clear()
+            self._fire_change()
 
     def _fire_change(self) -> None:
         if self._stop_event.is_set():
@@ -102,7 +123,7 @@ class WinEventMonitor:
 
         def _callback(h_hook, event, hwnd, id_obj, id_child, id_thread, dw_time):
             # Screen out mouse move or non-client events
-            if id_obj in (0, -4):  # OBJID_WINDOW, OBJID_CLIENT
+            if event in _RELEVANT and id_obj in (0, -4):  # OBJID_WINDOW, OBJID_CLIENT
                 self._trigger_debounced()
 
         self._hook_proc = WinEventProc(_callback)
@@ -146,10 +167,11 @@ class WinEventMonitor:
 
     def stop(self) -> None:
         self._stop_event.set()
-        with self._lock:
-            if self._debounce_timer is not None:
-                self._debounce_timer.cancel()
-                self._debounce_timer = None
+        self._signal.set()
+        dispatch=self._dispatch_thread
+        if dispatch is not None and dispatch.is_alive():
+            dispatch.join(timeout=1.0)
+        self._dispatch_thread=None
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=1.0)
             self._thread = None

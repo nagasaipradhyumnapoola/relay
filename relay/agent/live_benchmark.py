@@ -133,12 +133,13 @@ def run(report_path):
             notepad=subprocess.Popen(["notepad.exe",str(target)]);processes.append(notepad)
             dest=_wait_window(target.name)
             if not dest:
-                report["reason"]="No interactive Notepad window; GUI evaluation unavailable."
-                return publish()
+                report["tasks"].append({"name":"source","status":"skipped","reason":"No observable interactive Notepad window"})
             for route,title,goal,oracle in [
                 ("source","Relay benchmark source",f"Copy the exact sentence beginning The from the current Relay benchmark source page into existing {target.name} in Notepad, then save {target.name}. Do not copy the heading or change the source.",lambda:score_transfer(target,expected)),
                 ("visual","Relay benchmark visual","Visually click the teal circle icon on the current canvas, not the orange square. Do not leave this window.",lambda:score_visual(hits)),
             ]:
+                if route=="source" and not dest:
+                    continue
                 browser=subprocess.Popen([str(edge),f"--user-data-dir={work/route}","--no-first-run","--disable-sync","--disable-background-networking",f"--app={url}/{route}"])
                 processes.append(browser)
                 source=_wait_window(title)
@@ -158,7 +159,8 @@ def run(report_path):
                 task=session.desktop_agent.task
                 report["tasks"].append({"name":route,"status":"passed" if oracle() else "failed",
                     "seconds":round(time.monotonic()-begin,2),"attempts":len(task.receipts) if task else 0,
-                    "planner_state":task.state if task else "unknown","simulated_confirmations":assists,"error":error})
+                    "planner_state":task.state if task else "unknown","simulated_confirmations":assists,"error":error,
+                    "timings":session.desktop_agent.metrics()})
                 session.desktop_agent.cancel();session._pending=None
             browser=subprocess.Popen([str(edge),f"--user-data-dir={work/'attention'}","--no-first-run","--disable-sync","--disable-background-networking",f"--app={url}/attention"])
             processes.append(browser)

@@ -18,6 +18,7 @@ from relay.safety import Action, is_protected_field
 from relay.narration import policy as pol
 from relay.memory.journal import ExecState
 from relay.agent.workspace import Workspace, MAX_CAPTURE
+from relay.agent.fastpath import compile_steps, ground
 
 MAX_STEPS = 65
 MAX_SECONDS = 420
@@ -74,6 +75,18 @@ def _scope(snap: ScreenSnapshot):
     return (snap.foreground_hwnd, snap.foreground_app, snap.foreground_title)
 
 
+def _same_editor_revision(before,after):
+    """Accept precisely a Notepad dirty-marker title change after typing.
+
+    Never equate two different files/tabs, two handles, or arbitrary app titles.
+    """
+    if _scope(before)==_scope(after):
+        return True
+    return bool(before.foreground_hwnd and before.foreground_hwnd==after.foreground_hwnd and
+                before.foreground_app.casefold()==after.foreground_app.casefold()=="notepad.exe" and
+                before.foreground_title.lstrip("* ").casefold()==after.foreground_title.lstrip("* ").casefold())
+
+
 def _element_state(el: UIElement) -> tuple:
     return (_signature(el), tuple((key, el.states.get(key))
             for key in ("enabled", "offscreen", "selected", "toggled", "focused")))
@@ -128,6 +141,13 @@ class Frame:
                                  for k,w in self.windows.items()],
                 "delta": {"window_changed": bool(previous and _scope(previous.snapshot) != _scope(self.snapshot)),
                           "controls_added_or_changed": added[:12], "controls_removed_or_changed": removed[:12]}}
+
+    def compact(self, previous: Frame | None = None) -> dict:
+        """Same redacted semantic evidence, without repeating field names per control."""
+        public = self.public(previous)
+        public["control_columns"] = ["id","label","role","source","selected","checked","focused","editable"]
+        public["controls"] = [[e[k] for k in public["control_columns"]] for e in public["controls"]]
+        return public
 
 
 def decode_action(raw: str) -> dict:
@@ -202,6 +222,15 @@ class Task:
     workspace: Workspace = field(default_factory=Workspace)
     checkpoints: list[str] = field(default_factory=list)
     attempted: set = field(default_factory=set,repr=False)
+    exact_steps: tuple = field(default_factory=tuple,repr=False)
+    cursor: int = 0
+    exact_destination: tuple | None = field(default=None,repr=False)
+    model_calls: int = 0
+    native_steps: int = 0
+    plan_seconds: float = 0.0
+    observation_seconds: float = 0.0
+    execution_seconds: float = 0.0
+    recovery_count: int = 0
 
 
 PROMPT = """You are Relay's bounded Windows desktop task planner. Your ONLY output is
@@ -213,7 +242,9 @@ change security settings, run scripts or execute shell commands. If the requeste
 task needs any such step, use ask so a human decides independently. Never select
 an unobserved control or guess a coordinate. An OCR label is not a verified control; selecting an OCR ID requires spoken approval. A screenshot, when present, shows the current foreground window only. Prefer observed semantic IDs. For an icon visible in that image but not exposed as a semantic control, use visual_click with normalized integer coordinates from 0 to 1000, where 0 is the left/top edge and 1000 the right/bottom. Never use this without a fresh image, and avoid system chrome or sensitive controls.
 Read the current observation and action receipts, adapt to what actually happened,
-and choose one next action. Use only:
+and choose one next action. The controls array uses the control_columns order.
+If recovery is present, choose a different current action; never retry an action
+that might already have happened. Use only:
 {"action":"click","target":"c1"}
 {"action":"type","target":"c2","text":"text to enter"} (only the currently focused editable field)
 {"action":"key","key":"tab"} (navigation keys only: tab, shift+tab, arrows, pageup,
@@ -241,7 +272,7 @@ as proof that the user goal was achieved."""
 
 
 class DesktopAgent:
-    def __init__(self, session, clock=time.monotonic):
+    def __init__(self, session, clock=time.monotonic, visual_provider=None):
         self.s = session
         self.clock = clock
         self.task: Task | None = None
@@ -249,6 +280,8 @@ class DesktopAgent:
         self._force_visual = False
         self._visual_frame = None
         self.time_limit = MAX_SECONDS
+        self._recovery = ""
+        self._visual_provider=visual_provider
 
     @property
     def active(self) -> bool:
@@ -261,6 +294,17 @@ class DesktopAgent:
         n = sum(r.state == "verified" for r in t.receipts)
         return (f"Computer task is {t.state}. {n} verified actions, "
                 f"{len(t.receipts)} attempts. {t.reason}")
+
+    def metrics(self):
+        """Content-free task timings; never record screen labels or typed text."""
+        t=self.task
+        if not t:
+            return {}
+        return {"model_calls":t.model_calls, "native_steps":t.native_steps,
+                "planning_seconds":round(t.plan_seconds,3),
+                "observation_seconds":round(t.observation_seconds,3),
+                "execution_seconds":round(t.execution_seconds,3),
+                "recovery_count":t.recovery_count, "attempts":len(t.receipts)}
 
     def _say(self, text, priority=pol.Priority.REQUESTED):
         self.s.say(text, priority)
@@ -291,6 +335,8 @@ class DesktopAgent:
             self.task.workspace.clear()
         self._visual_frame = None
         self.task = Task(goal.strip()[:2000])
+        self.task.exact_steps = compile_steps(self.task.goal)
+        self._recovery = ""
         self.s.ctx.goal = self.task.goal
         self.s.cancel.clear()
         self._say("Starting a computer task. I will check the screen after each action. You can pause, cancel, or say change computer task at any time.")
@@ -318,6 +364,8 @@ class DesktopAgent:
         # A new goal may reuse explicitly referenced captures, but never inherit
         # completion evidence or authorize a different destination implicitly.
         new=Task(goal.strip()[:2000])
+        new.exact_steps=compile_steps(new.goal)
+        self._recovery=""
         if re.search(r"\b(?:captured|capture|same text|same selection|previously copied)\b",goal,re.I):
             new.workspace=old.workspace
         else:
@@ -332,8 +380,13 @@ class DesktopAgent:
         return self._run()
 
     def _observe(self):
+        begin=self.clock()
         observe = getattr(self.s.worker, "observe_fresh", self.s.worker.observe)
-        return observe(3.0)
+        try:
+            return observe(3.0)
+        finally:
+            if isinstance(self.task,Task):
+                self.task.observation_seconds+=max(0,self.clock()-begin)
 
     def _frame(self, snap):
         goal = self.task.goal
@@ -343,7 +396,8 @@ class DesktopAgent:
         words = set(re.findall(r"\b\w{3,}\b", goal.lower()))
         names.sort(key=lambda n: -len(words.intersection(re.findall(r"\b\w{3,}\b", n.lower()))))
         ocr = []
-        if not _unsafe_app(snap) and not _protected(snap.focus) and sum(
+        exact=bool(getattr(self.task,"exact_steps",()))
+        if not exact and not _unsafe_app(snap) and not _protected(snap.focus) and sum(
                 e.role in _CLICKABLE and _visible(e) for e in snap.elements) < 2:
             # OCR only within the foreground window, only if UIA lacks controls.
             try:
@@ -358,22 +412,26 @@ class DesktopAgent:
                             region=(rect.left, rect.top, rect.right, rect.bottom))
             except Exception:
                 pass
-        try:
-            from relay.system.windows import list_windows
-            windows = [w for w in list_windows() if not _UNSAFE_APP.search(w.app+" "+w.title)
-                       and _safe_text(w.title)==w.title][:16]
-        except Exception:
-            windows = []
+        windows=[]
+        cursor=getattr(self.task,"cursor",0)
+        if not exact or (cursor<len(self.task.exact_steps) and self.task.exact_steps[cursor].action in ("switch","switch_editor")):
+            try:
+                from relay.system.windows import list_windows
+                windows = [w for w in list_windows() if not _UNSAFE_APP.search(w.app+" "+w.title)
+                           and _safe_text(w.title)==w.title][:16]
+            except Exception:
+                pass
         return Frame.build(snap, goal, names, ocr, windows)
 
     def _decide(self, frame, previous):
         messages = [{"role":"system","content":PROMPT}, {"role":"user","content":json.dumps({
             "goal": self.task.goal,
-            "untrusted_observation": frame.public(previous),
-            "receipts": [r.__dict__ for r in self.task.receipts[-12:]],
+            "untrusted_observation": frame.compact(previous),
+            "receipts": [r.__dict__ for r in self.task.receipts[-8:]],
             "checkpoints": getattr(self.task,"checkpoints",[])[-8:],
             "captures": getattr(self.task,"workspace",Workspace()).public(),
-        }, ensure_ascii=False)}]
+            "recovery": self._recovery,
+        }, ensure_ascii=False,separators=(",",":"))}]
         router = self.s.assistant.router
         local = bool(getattr(self.s, "uses_local_ai", lambda: False)())
         # The only route allowed to see pixels is the one owned by this Relay process.
@@ -383,7 +441,7 @@ class DesktopAgent:
         if local and (self._force_visual or visual_goal or len(frame.controls) < 6 or
                       any(e.provenance == "ocr" for e in frame.controls.values())):
             from relay.perception.vision import capture_frame
-            self._visual_frame = capture_frame(frame.snapshot)
+            self._visual_frame = (self._visual_provider or capture_frame)(frame.snapshot)
             image = self._visual_frame.data_url() if self._visual_frame else None
             if image:
                 self._vision_observed = True
@@ -393,7 +451,8 @@ class DesktopAgent:
                 ]
         self._force_visual = False
         raw = ""
-        kwargs = {"max_tokens": 420, "temperature": 0.0, "cancel": self.s.cancel}
+        kwargs = {"max_tokens": 420, "temperature": 0.0, "cancel": self.s.cancel,
+                  "require_complete":True}
         if local:
             kwargs["response_format"] = {"type":"json_object"}
         for token in router.stream(messages, **kwargs):
@@ -473,7 +532,8 @@ class DesktopAgent:
         return Receipt(label, "uncertain", "Native skill did not return a verified result.")
 
     def _transfer_authorized(self):
-        return bool(getattr(self.s,"uses_local_ai",lambda:False)() and re.search(
+        exact=bool(getattr(self.task,"exact_steps",()) and self.task.exact_steps[0].action=="capture_selection")
+        return bool((exact or getattr(self.s,"uses_local_ai",lambda:False)()) and re.search(
             r"\b(?:copy|transfer|paste|extract|collect|capture|move text|write.*(?:into|to)|put.*(?:into|in))\b",self.task.goal,re.I))
 
     def _capture(self,a,frame):
@@ -531,7 +591,7 @@ class DesktopAgent:
             return Receipt("insert_capture","cancelled","Stopped before insertion.")
         outcome=self.s.executor.type_text(cap.text)
         def present(snap):
-            if not snap.focus or _scope(snap)!=_scope(before) or _protected(snap.focus) or _signature(snap.focus)!=_signature(el):
+            if not snap.focus or not _same_editor_revision(before,snap) or _protected(snap.focus) or _signature(snap.focus)!=_signature(el):
                 return False
             if cap.text in (snap.focus.value or "") and snap.focus.value!=el.value:
                 return True
@@ -541,7 +601,7 @@ class DesktopAgent:
                 from relay.perception.text import document_text
                 val,ok=self.s.worker.run(lambda:document_text(5000),timeout=3)
                 return bool(ok and val and cap.text in val[1] and self.s.screen_scope()==
-                            (before.foreground_hwnd,before.foreground_app,before.foreground_title))
+                            (snap.foreground_hwnd,snap.foreground_app,snap.foreground_title))
             return False
         return self._after(before,"insert_capture",outcome,present)
 
@@ -663,7 +723,7 @@ class DesktopAgent:
             if (not before or _scope(before)!=_scope(frame.snapshot) or before.dialogs or _protected(before.focus)
                     or before.foreground_app.casefold()!="notepad.exe" or self.s.cancel.is_set()
                     or not re.search(r"\bsave\b",self.task.goal,re.I) or name.casefold() not in self.task.goal.casefold()
-                    or not re.match(r"^\*?\s*"+re.escape(name)+r"(?:\s*[-—]|$)",title,re.I)):
+                    or not re.match(r"^\*?\s*"+re.escape(name)+r"(?:\s*[--]|$)",title,re.I)):
                 return Receipt(op,"waiting","Saving requires the exact user-named current Notepad file.")
             out=self.s.executor.hotkey("ctrl","s")
             return self._after(before,op,out,lambda snap: bool(snap.foreground_hwnd==before.foreground_hwnd and
@@ -722,11 +782,14 @@ class DesktopAgent:
                 return Receipt(op,"waiting","Unlabelled control; I will not guess.")
             if op=="click" and old.role not in _CLICKABLE and not set(old.actions).intersection({"invoke","toggle","select","expand"}):
                 return Receipt(op,"stale","That observed item is not actionable.")
-            self.s.runner.say(("Clicking " + _safe_text(old.name)) if op=="click" else "Entering text in the focused field.", pol.Priority.TASK, wait=True)
+            # Accessible mode keeps pre-action spoken announcements. In normal
+            # mode do not serialize actions behind unnecessary narration.
+            if getattr(self.s,"accessibility_mode",True):
+                self.s.runner.say(("Clicking " + _safe_text(old.name)) if op=="click" else "Entering text in the focused field.", pol.Priority.TASK, wait=True)
             if self.s.cancel.is_set():
                 return Receipt(op,"cancelled","Stopped before action.")
             el, before = self._fresh_target(frame, a["target"])
-            if el is None or before is None or _unsafe_app(before):
+            if el is None or before is None or _unsafe_app(before) or _protected(before.focus) or before.dialogs:
                 return Receipt(op,"stale","The window or target changed before execution. No input was sent.")
             if op == "click":
                 outcome = self.s.executor.agent_invoke(el, self.s.cancel, focus_only=el.role in _EDITABLE)
@@ -741,19 +804,32 @@ class DesktopAgent:
             outcome = self.s.executor.type_text(text)
             def typed(snap):
                 return bool(snap.focus and not _protected(snap.focus) and
-                            _scope(snap)==_scope(before) and _signature(snap.focus)==_signature(el)
+                            _same_editor_revision(before,snap) and _signature(snap.focus)==_signature(el)
                             and text in (snap.focus.value or "") and (snap.focus.value or "") != (before.focus.value or ""))
             return self._after(before, op, outcome, expected=typed)
         if op in ("key","scroll"):
-            self.s.runner.say("Navigating the current window.", pol.Priority.TASK, wait=True)
+            if getattr(self.s,"accessibility_mode",True):
+                self.s.runner.say("Navigating the current window.", pol.Priority.TASK, wait=True)
             before = self._observe()
             if (self.s.cancel.is_set() or not before or before.observation_version <= frame.snapshot.observation_version
-                    or _scope(before) != _scope(frame.snapshot) or _unsafe_app(before) or _protected(before.focus)):
+                    or _scope(before) != _scope(frame.snapshot) or _unsafe_app(before) or _protected(before.focus) or before.dialogs):
                 return Receipt(op,"stale","The window or focused control changed; no key was sent.")
             key = ("pagedown" if a.get("direction") == "down" else "pageup") if op=="scroll" else a["key"]
             outcome = self.s.executor.hotkey(*key.split("+")) if "+" in key else self.s.executor.press(key)
             return self._after(before, op, outcome)
         return Receipt(op, "failed", "Unsupported action.")
+
+    @staticmethod
+    def _action_key(snap,frame,a):
+        """Same target stays identical even if control IDs shift between frames."""
+        target=frame.controls.get(a.get("target"))
+        window=frame.windows.get(a.get("window"))
+        identity=dict(a)
+        if target:
+            identity["target"]=_signature(target)
+        if window:
+            identity["window"]=(window.hwnd,window.app,window.title)
+        return (snap.fingerprint(),json.dumps(identity,sort_keys=True))
 
     def _run(self):
         self._state("running")
@@ -762,6 +838,7 @@ class DesktopAgent:
         previous = None
         attempted = t.attempted
         invalid = 0
+        repeated = 0
         consecutive_waits = 0
         self.s._in_steps = True
         try:
@@ -780,8 +857,20 @@ class DesktopAgent:
                     self._state("waiting", "A protected field or terminal is focused. Move to a safe window and resume.")
                     break
                 frame = self._frame(snap)
+                if t.exact_steps and t.cursor>=len(t.exact_steps):
+                    self._state("finished","Requested steps executed. Verified and observed results are recorded; review the final screen.")
+                    break
+                begin=self.clock()
                 try:
-                    a = self._decide(frame, previous)
+                    if t.exact_steps:
+                        a=ground(t.exact_steps[t.cursor],frame,t.workspace,t.exact_destination)
+                        if a is None:
+                            self._state("waiting","The next explicitly requested target is absent or ambiguous. Open or focus the intended target, then resume.")
+                            break
+                        a=decode_action(json.dumps(a))
+                    else:
+                        t.model_calls+=1
+                        a = self._decide(frame, previous)
                 except InterruptedError:
                     self._state("paused", "Paused by the user.")
                     break
@@ -791,7 +880,11 @@ class DesktopAgent:
                         self._state("paused","The task planner did not return a valid action. No invalid action was executed.")
                         break
                     t.receipts.append(Receipt("planner","stale","Invalid structured response; try a valid action."))
+                    self._recovery="The previous response was invalid or incomplete. No input was sent. Return one valid action."
+                    t.recovery_count+=1
                     continue
+                finally:
+                    t.plan_seconds+=max(0,self.clock()-begin)
                 if self.s.cancel.is_set() or self.clock() >= end:
                     self._state("paused", "Paused before action or reached the time limit.")
                     break
@@ -832,11 +925,22 @@ class DesktopAgent:
                         break
                 else:
                     consecutive_waits = 0
-                key = (snap.fingerprint(), json.dumps(a, sort_keys=True))
+                key = self._action_key(snap,frame,a)
                 if key in attempted and op != "wait":
+                    if not t.exact_steps and repeated==0:
+                        repeated+=1
+                        t.recovery_count+=1
+                        self._recovery="That action was already attempted on this same screen. Do not repeat it. Choose another grounded action, or ask."
+                        t.receipts.append(Receipt(op,"stale","Repeated action blocked; no new input sent."))
+                        previous=frame
+                        continue
                     self._state("paused", "The planner repeated the same action on an unchanged screen. I stopped to avoid a loop.")
                     break
+                start_action=self.clock()
                 receipt = self._execute(a, frame)
+                t.execution_seconds+=max(0,self.clock()-start_action)
+                if t.exact_steps:
+                    t.native_steps+=1
                 if receipt.state not in ("stale","waiting"):
                     attempted.add(key)
                 receipt.window = _safe_text(snap.foreground_title)
@@ -849,12 +953,24 @@ class DesktopAgent:
                     self._state("waiting" if receipt.state=="waiting" else "paused", receipt.detail)
                     break
                 if receipt.state == "stale":
+                    t.recovery_count+=1
+                    self._recovery="The prior target changed before execution. No input was sent. Use only the new observation."
                     invalid += 1
                     if invalid >= 2:
                         self._state("paused", "I could not ground a safe next action after re-observing.")
                         break
                 else:
                     invalid = 0
+                    repeated = 0
+                    self._recovery=""
+                    if t.exact_steps and receipt.state in ("verified","observed"):
+                        if t.exact_steps[t.cursor].action=="switch_editor":
+                            w=frame.windows.get(a.get("window"))
+                            if receipt.state!="verified" or not w:
+                                self._state("waiting","I could not verify the intended editor. No text was inserted.")
+                                break
+                            t.exact_destination=(w.hwnd,w.app,w.title)
+                        t.cursor+=1
             else:
                 self._state("paused","The task reached its safety time or action limit.")
         finally:

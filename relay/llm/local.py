@@ -70,7 +70,13 @@ class LocalRuntime:
             conn.close()
 
     def start(self, cancel=None):
-        with self._lock:
+        # App startup may already be warming the model. A voice request waiting
+        # for that warmup must remain cancellable, rather than blocking on the
+        # startup lock for up to START_TIMEOUT.
+        while not self._lock.acquire(timeout=.1):
+            if self._closed.is_set() or (cancel is not None and cancel.is_set()):
+                return None
+        try:
             if self._closed.is_set() or (cancel and cancel.is_set()) or not self.available():
                 return None
             if self._route is not None and self.owns(self._route):
@@ -115,6 +121,8 @@ class LocalRuntime:
             self._terminate()
             log.warning("bundled model did not become ready in time")
             return None
+        finally:
+            self._lock.release()
 
     def _terminate(self):
         proc, self._proc = self._proc, None

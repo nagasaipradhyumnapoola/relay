@@ -1,11 +1,11 @@
-"""Semantic screen model — the data structures for L1 live-screen memory.
+"""Semantic screen model - the data structures for L1 live-screen memory.
 
 A ScreenSnapshot is the task-relevant, in-RAM representation of the current
 interface at a point in time: the foreground app/window, the focused element, the
 interactive controls with their roles/states/available actions, any dialogs, and
 the current selection. It carries an ``observation_version`` so a later action can
 check that a referenced element is still from the current observation before acting
-(stale references are re-observed, never blindly reused). Pure dataclasses — no UIA
+(stale references are re-observed, never blindly reused). Pure dataclasses - no UIA
 here, so this is unit-testable without Windows.
 """
 
@@ -24,7 +24,7 @@ class UIElement:
     role: str  # UIA ControlTypeName without the "Control" suffix
     bbox: tuple[int, int, int, int]  # (left, top, right, bottom), physical px
     value: str = ""  # ValuePattern/TextPattern value, if any (never a secret)
-    actions: tuple[str, ...] = ()  # available high-level actions: invoke/set_value/toggle/…
+    actions: tuple[str, ...] = ()  # available high-level actions: invoke/set_value/toggle/.
     states: dict = field(default_factory=dict)  # enabled/offscreen/focused/selected/toggled
     window_title: str = ""
     provenance: str = "uia"  # "uia" | "ocr" (ocr is inferred, lower trust)
@@ -89,6 +89,7 @@ class ScreenSnapshot:
             "app": self.foreground_app,
             "fg": self.foreground_title,
             "focus": (self.focus.name, self.focus.role, self.focus.value) if self.focus else None,
+            "selection": self.selection,
             "els": sorted(
                 (e.name, e.role, e.bbox, e.value, tuple(sorted(e.states.items())))
                 for e in self.elements

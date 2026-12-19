@@ -3,7 +3,7 @@
 All UIA access is confined to one dedicated thread so a blocked/hung accessibility
 provider can never freeze the core, audio or emergency stop. Calls are bounded by a
 caller-side timeout; if the worker thread hangs on a bad provider, it is abandoned
-(daemon) and a fresh worker thread is started for subsequent observations — the
+(daemon) and a fresh worker thread is started for subsequent observations - the
 caller stays responsive and just gets ``None`` for the timed-out call.
 
 Change detection uses a lightweight foreground-window poll (a cheap Win32 call)
@@ -21,6 +21,7 @@ from __future__ import annotations
 import ctypes
 import queue
 import threading
+import time
 from typing import Callable, Optional
 
 from relay.diagnostics import get_logger
@@ -49,11 +50,11 @@ class _WorkerThread:
         self._thread = threading.Thread(target=self._run, name="uia-worker", daemon=True)
         self.alive = True
         self._observing = False
+        self._thread.start()
         with _WORKERS_LOCK:
             _ACTIVE_WORKERS.append(self)
             # Prune dead threads to prevent unbound list growth
             _ACTIVE_WORKERS[:] = [w for w in _ACTIVE_WORKERS if w.alive and w._thread.is_alive()]
-        self._thread.start()
 
     def is_observing(self) -> bool:
         return self._observing
@@ -92,11 +93,17 @@ class _WorkerThread:
             pass
         try:
             while True:
-                fn, box, done = self._q.get()
+                fn, box, done, deadline = self._q.get()
                 if fn is None:
                     return
                 try:
-                    box["value"] = fn()
+                    # A queued action whose caller already timed out MUST NOT
+                    # execute later on a changed interface. A provider call
+                    # already in progress remains indeterminate, never retried.
+                    if not self.alive or time.monotonic() >= deadline:
+                        box["error"] = TimeoutError("UIA request expired before dispatch")
+                    else:
+                        box["value"] = fn()
                 except BaseException as e:  # report any provider failure to the caller
                     box["error"] = e
                 finally:
@@ -113,7 +120,7 @@ class _WorkerThread:
     def submit(self, fn: Callable, timeout: float):
         box: dict = {}
         done = threading.Event()
-        self._q.put((fn, box, done))
+        self._q.put((fn, box, done, time.monotonic()+timeout))
         if not done.wait(timeout):
             self.alive = False  # thread is stuck on a bad provider; abandon it
             return None, True
@@ -199,8 +206,17 @@ class UIAWorker:
         """Run an arbitrary callable ON the UIA thread (for executor UIA actions,
         which must touch controls on the same thread). Returns (value, ok): ok is
         False on timeout/restart or if the callable raised."""
-        worker = self._ensure_worker()
-        box, timed_out = worker.submit(fn, timeout)
+        deadline=time.monotonic()+timeout
+        if not self._observe_lock.acquire(timeout=timeout):
+            return None,False
+        try:
+            remaining=deadline-time.monotonic()
+            if remaining<=0:
+                return None,False
+            worker = self._ensure_worker()
+            box, timed_out = worker.submit(fn, remaining)
+        finally:
+            self._observe_lock.release()
         if timed_out or box is None or "error" in box:
             if box is not None and "error" in box:
                 log.warning("UIA action failed: %s", box["error"])
@@ -208,7 +224,7 @@ class UIAWorker:
         return box["value"], True
 
     def activate_app(self, app: str, timeout: float = 3.0) -> bool:
-        """Bring a launched app's window to the foreground (best-effort — Windows
+        """Bring a launched app's window to the foreground (best-effort - Windows
         may refuse a foreground change; the caller still verifies)."""
         from relay.perception import uia
 
@@ -233,7 +249,7 @@ class UIAWorker:
 
 
     def is_stale(self, snap: ScreenSnapshot | None) -> bool:
-        """True if the given snapshot is not the current observation — callers
+        """True if the given snapshot is not the current observation - callers
         must re-observe before acting on its elements."""
         return (
             snap is None
@@ -301,6 +317,6 @@ class UIAWorker:
             self._worker = None
         if w is not None:
             try:
-                w._q.put((None, None, None))
+                w._q.put((None, None, None, 0))
             except Exception:
                 pass

@@ -6,6 +6,11 @@ from relay.perception.semantic import ScreenSnapshot
 from relay.safety import is_protected_field
 
 
+def content_revision(text):
+    """Hash full normalized readable text, not just the UIA preview."""
+    return hashlib.sha256(" ".join((text or "").split()).encode("utf-8")).hexdigest()
+
+
 @dataclass(frozen=True)
 class Attention:
     scope: tuple

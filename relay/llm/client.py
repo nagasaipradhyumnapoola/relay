@@ -1,12 +1,12 @@
 """Streaming client for any OpenAI-compatible /v1 endpoint (e.g. FreeLLMAPI).
 
-Latency matters more than anything here — a blind user is waiting in silence — so:
+Latency matters more than anything here - a blind user is waiting in silence - so:
   * responses are streamed (Server-Sent Events) and consumed token by token;
   * each route keeps one persistent HTTP(S) connection, so repeated requests skip the
     TCP/TLS handshake (often 100-300 ms to a remote server);
   * a request can be cancelled mid-stream (the router cancels the slower of two
     racing routes) by closing its connection.
-Stdlib only (http.client) — no SDK dependency.
+Stdlib only (http.client) - no SDK dependency.
 """
 
 from __future__ import annotations
@@ -137,6 +137,7 @@ class LLMClient:
         temperature: float = 0.3,
         cancel: threading.Event | None = None,
         response_format: dict | None = None,
+        require_complete: bool = False,
     ) -> Iterator[str]:
         """Yield text deltas as the model produces them."""
         conn = self._conn(route)
@@ -182,13 +183,14 @@ class LLMClient:
                 if resp.headers.get("Connection", "").lower() == "close":
                     conn.drop()
                 raise RouteError(route.name, resp.status, text, retry)
-            yield from self._sse(resp, cancel, conn)
+            yield from self._sse(resp, cancel, conn, require_complete=require_complete)
         finally:
             conn.lock.release()
 
     @staticmethod
-    def _sse(resp, cancel, conn) -> Iterator[str]:
+    def _sse(resp, cancel, conn, require_complete=False) -> Iterator[str]:
         buf = b""
+        invalid_finish = False
         while True:
             if cancel is not None and cancel.is_set():
                 conn.drop()  # abandon the stream; free the socket
@@ -202,6 +204,8 @@ class LLMClient:
                 raise
             if not chunk:
                 conn.drop()  # ended without [DONE]: don't reuse
+                if require_complete:
+                    raise RouteError("stream",0,"incomplete model response")
                 return
             buf += chunk
             while b"\n" in buf:
@@ -212,10 +216,16 @@ class LLMClient:
                 data = line[5:].strip()
                 if data == b"[DONE]":
                     resp.read()  # drain so the socket can be reused
+                    if require_complete and invalid_finish:
+                        raise RouteError("stream",0,"model response was truncated or filtered")
                     return
                 try:
                     obj = json.loads(data)
-                    delta = obj["choices"][0].get("delta") or {}
+                    choice = obj["choices"][0]
+                    finish = choice.get("finish_reason")
+                    if finish not in (None, "stop"):
+                        invalid_finish = True
+                    delta = choice.get("delta") or {}
                     text = delta.get("content") or ""
                 except (ValueError, KeyError, IndexError, TypeError):
                     continue

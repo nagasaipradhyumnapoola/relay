@@ -99,7 +99,7 @@ def _voice_selftest() -> int:
 
 
 def _observe() -> int:
-    """Read the current foreground window via UI Automation and describe it —
+    """Read the current foreground window via UI Automation and describe it -
     proves real perception on this machine."""
     from relay.diagnostics import setup_logging
     from relay.perception import UIAWorker
@@ -213,6 +213,7 @@ def _main(argv: list[str] | None = None) -> int:
     p.add_argument("--selftest", action="store_true", help="verify core wiring and exit")
     p.add_argument("--local-ai-selftest", action="store_true", help="test bundled offline multimodal model")
     p.add_argument("--live-benchmark", metavar="REPORT_JSON", help="opt-in independently scored Windows benchmark (disposable desktop only)")
+    p.add_argument("--planner-benchmark", metavar="REPORT_JSON", help="independently score bundled model on generated semantic and visual tasks; no desktop input")
     p.add_argument(
         "--voice-selftest",
         action="store_true",
@@ -345,6 +346,9 @@ def _main(argv: list[str] | None = None) -> int:
     if args.live_benchmark:
         from relay.agent.live_benchmark import run
         return run(args.live_benchmark)
+    if args.planner_benchmark:
+        from relay.agent.planner_benchmark import run
+        return run(args.planner_benchmark)
     if args.selftest:
         return _selftest()
     if args.voice_selftest:

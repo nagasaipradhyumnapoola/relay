@@ -1,12 +1,12 @@
 [project]
 name = "relay"
-version = "0.6.0"
-description = "RELAY — Windows-first, offline-first, voice-first accessibility assistant for blind and visually impaired people."
+version = "0.7.0"
+description = "RELAY - Windows-first, offline-first, voice-first accessibility assistant for blind and visually impaired people."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 license = { text = "MIT" }
 # Essential core is pure stdlib. Voice (P3) and perception (P4) deps are added
-# behind extras once Windows/3.12 wheel compatibility is verified — the core
+# behind extras once Windows/3.12 wheel compatibility is verified - the core
 # never forces a heavy install.
 dependencies = []
 
@@ -19,7 +19,7 @@ voice = [
     "soundfile>=0.12",
     "faster-whisper>=1.0",   # chosen STT (tiny.en int8); whisper.cpp is a fallback
     "piper-tts>=1.8",        # preferred TTS; SAPI (pywin32) is the fallback
-    "webrtcvad-wheels>=2.0", # VAD (no torch — kept light for the 4 GB target)
+    "webrtcvad-wheels>=2.0", # VAD (no torch - kept light for the 4 GB target)
     "pywin32>=306",          # SAPI TTS + Win32
     "onnxruntime>=1.17",     # piper backend
 ]
@@ -32,7 +32,7 @@ percept = [
     "pillow>=10",
     "mss>=9",                  # screen capture for OCR
 ]
-# Everyday skills (volume level, reading PDFs, typing/keys) — all permissive licences:
+# Everyday skills (volume level, reading PDFs, typing/keys) - all permissive licences:
 daily = [
     "pycaw>=20240316",         # exact master volume / mute via Core Audio (MIT)
     "pypdf>=4",                # read PDFs aloud (BSD-3)
@@ -63,7 +63,7 @@ target-version = "py312"
 [tool.ruff.lint]
 # pycodestyle errors, pyflakes, import sorting. We deliberately keep broad
 # defensive try/except in isolation boundaries (event bus, emergency flush,
-# worker supervisor) so one bad callback can't break the others — so the
+# worker supervisor) so one bad callback can't break the others - so the
 # opinionated BLE/S "blind except" rules are not part of this baseline.
 select = ["E", "F", "I"]
 ignore = ["E501"]

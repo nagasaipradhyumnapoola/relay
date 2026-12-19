@@ -1,8 +1,8 @@
-"""Everyday skills — what a blind user asks RELAY for, all day, by voice.
+"""Everyday skills - what a blind user asks RELAY for, all day, by voice.
 
 Status (time, date, battery, internet), volume and media, arithmetic, apps and
 windows, websites and search, files and folders, reading pages and documents with a
-cursor, links and headings, notes and reminders, dictation and speech speed — all on
+cursor, links and headings, notes and reminders, dictation and speech speed - all on
 the laptop, with no account, cloud service or API key.
 
 Every skill that changes the machine is expressed as a runner Step, so it inherits
@@ -32,7 +32,7 @@ _REQ = pol.Priority.REQUESTED
 _CONF = pol.Priority.CONFIRMATION
 BROWSERS = ("chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe")
 OFFICE = ("winword.exe", "excel.exe", "powerpnt.exe")
-# Enter sends a message in these apps — a recognition slip must never send wrong text
+# Enter sends a message in these apps - a recognition slip must never send wrong text
 MESSAGING = (
     "whatsapp.root.exe",
     "whatsapp.exe",
@@ -906,7 +906,7 @@ class Skills:
             self.say(f"Noted: {text.rstrip('.')}.")
         else:
             self.say(
-                "I won't save that — it looks like a password or code, so I'm keeping "
+                "I won't save that - it looks like a password or code, so I'm keeping "
                 "it out of my notes."
             )
 
@@ -1075,8 +1075,8 @@ class Skills:
 
     @staticmethod
     def _looks_like_document(said: str, clean: str) -> bool:
-        """ "open my resume" may mean a document — but only open a file when the user
-        said so ("my …", "the file …") or a document is named exactly that. Never
+        """ "open my resume" may mean a document - but only open a file when the user
+        said so ("my .", "the file .") or a document is named exactly that. Never
         'calculator' -> calculator3d.html."""
         from relay.system import files
 
@@ -1688,20 +1688,22 @@ class Skills:
         self.say("I can't open that kind of item.")
 
     # ---------------------------------------------------------------- reading
-    def _document(self):
+    def _document_source(self):
         from relay.perception import text as ptext
 
         # Reading a current document is in document order, not ranked by an older
         # search query that may belong to a different tab.
-        val, ok = self.s.worker.run(ptext.clean_content_text, timeout=8.0)
-        title, body = val if ok and val else ("", "")
-        if not body:
-            val, ok = self.s.worker.run(ptext.document_text, timeout=8.0)
-            title, body = val if ok and val else ("", "")
-        if not body:
-            val, ok = self.s.worker.run(ptext.visible_text, timeout=8.0)
-            body = val if ok and val else ""
-        return title, body
+        for getter in (ptext.clean_content_text,ptext.document_text):
+            val,ok=self.s.worker.run(getter,timeout=8.0)
+            title,body=val if ok and val else ("","")
+            if body:
+                return title,body,lambda getter=getter:getter()[1]
+        val,ok=self.s.worker.run(ptext.visible_text,timeout=8.0)
+        return "",val if ok and val else "",ptext.visible_text
+
+    def _document(self):
+        title,body,_=self._document_source()
+        return title,body
 
     def k_read_all(self, i):
         lang = i.slots.get("language", "")
@@ -1714,8 +1716,9 @@ class Skills:
         from relay.reading.attention import identity,changed
         initial=identity(self.s.worker.observe_fresh(2.0))
         self.say("Getting the text.", pol.Priority.FOCUS)
-        title, body = self._document()
+        title, body, probe = self._document_source()
         if not body:
+            probe=None
             self.say(
                 "I can't find readable text here with the accessibility tree. Trying "
                 "OCR, which reads text from the screen image."
@@ -1728,7 +1731,7 @@ class Skills:
         if scope != self.s.screen_scope() or changed(initial,current):
             self.say("The active tab changed. Say read the page again.")
             return
-        self.s.start_reading(body, title=_short_title(title), scope=scope)
+        self.s.start_reading(body, title=_short_title(title), scope=scope,content_probe=probe)
 
     def _ocr_text(self) -> str:
         from relay.perception import ocr as ocr_mod
@@ -2026,7 +2029,7 @@ def _short_title(title: str) -> str:
     t = (title or "").strip()
     for suffix in (
         " - Google Chrome",
-        " - Microsoft​ Edge",
+        " - Microsoft? Edge",
         " - Microsoft Edge",
         " - Brave",
         " - Personal - Microsoft Edge",

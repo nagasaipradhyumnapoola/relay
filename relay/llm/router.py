@@ -2,14 +2,14 @@
 
 Free-tier endpoints have no SLA: the same model can answer in 150 ms or 4 s. So:
   * routes are tried fastest-first, by a learned moving average of time-to-first-token;
-  * HEDGING — if the first route hasn't produced a token within ``hedge_after``
+  * HEDGING - if the first route hasn't produced a token within ``hedge_after``
     (about 1.5x its usual first-token time, at least 0.5 s), the next route is started
     in parallel; whichever speaks first wins and the other is cancelled. This cuts the
     slow tail dramatically at the cost of an occasional duplicate request;
   * a route that errors or rate-limits (429) is skipped for a cool-down (Retry-After
     when given), so one bad provider can't keep adding delay;
   * if every route fails, NoRoute is raised and RELAY falls back to its offline
-    commands — it never hangs waiting on the network.
+    commands - it never hangs waiting on the network.
 """
 
 from __future__ import annotations
@@ -94,6 +94,7 @@ class Router:
         cancel: threading.Event | None = None,
         allow_hedging: bool = True,
         response_format: dict | None = None,
+        require_complete: bool = False,
     ) -> Iterator[str]:
         routes = self.ordered()
         if not routes:
@@ -113,7 +114,9 @@ class Router:
         def run(route: Route, ev: threading.Event) -> None:
             try:
                 for delta in self.client.stream_chat(
-                    route, messages, max_tokens, temperature, cancel=ev, **({"response_format": response_format} if response_format else {})
+                    route, messages, max_tokens, temperature, cancel=ev,
+                    **({"response_format": response_format} if response_format else {}),
+                    **({"require_complete": True} if require_complete else {})
                 ):
                     events.put(("delta", route.name, delta, time.monotonic()))
                 events.put(("done", route.name, None, time.monotonic()))
@@ -189,6 +192,8 @@ class Router:
                     kind, name, payload, at = events.get(timeout=0.1)
                 except queue.Empty:
                     if time.monotonic() - last_at > self.first_token_timeout:
+                        if require_complete:
+                            raise NoRoute("model stream stalled before completion")
                         return  # the stream stalled
                     continue
                 if name != winner:
@@ -200,6 +205,8 @@ class Router:
                 ended.add(name)
                 if kind == "error":
                     self._fail(name, payload)
+                    if require_complete:
+                        raise NoRoute("model stream failed before completion")
                 return  # keep what was already spoken
         finally:  # stop any stream still running (loser, or caller stopped early)
             for name in list(cancels):
