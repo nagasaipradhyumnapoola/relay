@@ -29,7 +29,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r packaging/requirements.lock
           python -m pip install -e ".[dev,voice,percept,daily]" pyinstaller
-      - name: Run adaptive-agent and safety regression tests
+      - name: Run adaptive-agent, old-tab compatibility and safety regression tests
         shell: pwsh
         run: |
           $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-test-data"

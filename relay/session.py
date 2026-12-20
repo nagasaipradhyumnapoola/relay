@@ -372,7 +372,7 @@ class Session:
 
     def _reading_current(self):
         with self.reader._lock:
-            watch=self._reading_watch_stop
+            watch=getattr(self,"_reading_watch_stop",None)
             if self._reading_scope is not None and self.screen_scope() != self._reading_scope:
                 self._invalidate_screen_reading(watch)
                 return False
