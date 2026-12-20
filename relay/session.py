@@ -374,14 +374,21 @@ class Session:
 
     def _reading_attention_changed(self,current):
         expected=getattr(self,"_reading_attention",None)
+        # The actual foreground is authoritative. The semantic tree can
+        # transiently report another or incomplete window while Edge starts.
+        scope=getattr(self,"_reading_scope",None)
+        if scope is not None and self.screen_scope()!=scope:
+            return True
         if not expected or not current:
             return False
         if expected.scope!=current.scope:
-            return True
-        if expected.tabs and current.tabs and expected.tabs!=current.tabs:
-            return True
-        # UIA may replace the focus proxy for the very same document. When
-        # full content is available, let the content probe validate identity.
+            return False  # ignore a transient/cross-window UIA snapshot
+        if expected.tabs and current.tabs:
+            # Runtime IDs may be regenerated while the same tab is selected.
+            # A different selected name is meaningful; same-name documents are
+            # independently checked by full content revision.
+            if tuple(sorted(x[0] for x in expected.tabs))!=tuple(sorted(x[0] for x in current.tabs)):
+                return True
         if getattr(self,"_reading_revision",None) is not None:
             return False
         from relay.reading.attention import changed
@@ -456,7 +463,7 @@ class Session:
                 if stop.is_set() or self._reading_watch_stop is not stop:
                     break
                 current=identity(snap)
-                if current and (self._reading_attention_changed(current) or snap.dialogs):
+                if current and (self._reading_attention_changed(current) or (current.scope==scope and snap.dialogs)):
                     self._invalidate_screen_reading(stop,"tab_or_dialog_changed")
                     break
                 if current and not self._reading_attention:
@@ -475,7 +482,7 @@ class Session:
                             self._invalidate_screen_reading(stop,"document_text_changed")
                             break
                         with self.reader._lock:
-                            if still_current() and current:
+                            if still_current() and current and (not self._reading_attention or current.scope==self._reading_attention.scope):
                                 self._reading_attention=current
                     else:
                         missing+=1

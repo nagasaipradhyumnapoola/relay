@@ -163,3 +163,19 @@ def test_outcome_supersedes_stale_preview():
         assert h.peak == 1
     finally:
         h.q.shutdown()
+
+
+def test_transient_uia_proxy_cannot_invalidate_same_foreground_read():
+    from relay.session import Session
+    from relay.reading.attention import Attention
+    s=Session.__new__(Session)
+    scope=(10,"msedge.exe","Article")
+    s._reading_scope=scope
+    s._reading_attention=Attention(scope,(("Article","old-proxy"),),())
+    s._reading_revision="known-body"
+    s.screen_scope=lambda:scope
+    assert not s._reading_attention_changed(Attention((99,"msedge.exe","Transient"),(),()))
+    assert not s._reading_attention_changed(Attention(scope,(("Article","new-proxy"),),()))
+    assert s._reading_attention_changed(Attention(scope,(("Different tab","new"),),()))
+    s.screen_scope=lambda:(11,"msedge.exe","Other")
+    assert s._reading_attention_changed(Attention(scope,(("Article","new-proxy"),),()))

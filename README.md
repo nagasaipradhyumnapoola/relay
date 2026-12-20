@@ -348,3 +348,13 @@ Relay is open source under the **MIT License**. Contributions, feature requests,
 ### v0.8.1 live reading handoff
 
 Active reading sessions have generation-scoped invalidation; same-window document changes during retrieval are retried, and completed-action feedback cancels old previews. The Windows source validation confirmed both live read–click–read and same-title invalidation. The release requires all seven eyes-free checks to pass; inspect the packaged report for measured timings. This is not full Skydive parity or human blind-user validation.
+
+
+### v0.8.2 — robust voice/reading handoff
+
+Prompted commands use a separate offline recognition path without wake-word
+bias. Foreground/window guards are authoritative; same-window reading is
+verified against real document content, not transient UIA proxy IDs.
+The complete seven-case eyes-free acceptance is required to publish a new
+installer. See the actual report in the latest release; no claim of parity
+with commercial frontier agents.

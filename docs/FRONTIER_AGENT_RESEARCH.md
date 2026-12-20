@@ -102,3 +102,24 @@ transcribes four simple facts with the wake prompt disabled and requires all
 four facts in order. The release pipeline requires all seven checks to pass,
 including real GUI tasks, before publication. This is still not a blind-user
 study or comprehensive frontier agent evaluation.
+
+
+### v0.8.2 follow-up
+
+The v0.8.1 packaged acceptance run passed all seven eyes-free checks (2.21 s
+first body audio, 1.42 s click, 1.61 s new body, 279 ms revision invalidation),
+4/4 synthetic planner tasks and 2/2 attempted broader live tests. The separate
+cross-application source test was skipped (Notepad not observable); the
+pixel-only visual path took 76.81 s and is not real-time. The release API
+rejected publishing an older commit after main advanced; the corrected
+workflow validates HEAD, publishes only after every gate and preserves the
+verified installer as an artifact on publication failure.
+
+Repeated source validation exposed instability not visible in the passing
+packaged run: command bias misrecognized repeated utterances; UIA proxy changes
+occasionally invalidated same-window reading prematurely. Explicit voice
+commands now decode without a wake prompt and with a narrow beam, the
+real foreground is authoritative, partially loaded headings receive a bounded
+retry, and full document revision governs same-window changes. The release
+includes actual synthetic voice/GUI evidence; it remains a small suite and
+does not demonstrate full Skydive parity or a real blind-user trial.
