@@ -218,7 +218,8 @@ def run(report_path):
                 first_read_audio_ms=round((a[0][3]-first)*1000,1) if a else None,
                 voice_to_actual_click_ms=round((hits[0][1]-click)*1000,1) if hits else None,
                 new_read_audio_ms=round((b[0][3]-read2)*1000,1) if b else None,
-                commands_recognized=len(heard),pointer_events=[h[0] for h in hits],max_simultaneous_players=oracle.peak)
+                commands_recognized=len(heard),recognized_commands=heard[:],
+                recent_output=[{"category":e[1],"text":e[2]} for e in oracle.started(after=click)],pointer_events=[h[0] for h in hits],max_simultaneous_players=oracle.peak)
             # Reload the original article, read it, then mutate at the same title
             # without any Relay command. Stale cursor and audio must stop.
             session.stop_speaking();q.wait_idle(3)
@@ -233,7 +234,8 @@ def run(report_path):
             stale_after=[e for e in oracle.started("reader",changed_at+.5) if "lighthouse" in e[2].lower() or "ferry" in e[2].lower()]
             task("live_same_title_revision",bool(old_started and cleared and not session.reader.resume() and not stale_after and invalidated-changed_at<2.5),
                  invalidation_ms=round((invalidated-changed_at)*1000,1) if cleared else None,
-                 old_parts_started_after_grace=len(stale_after))
+                 old_parts_started_after_grace=len(stale_after),
+                 old_read_started=bool(old_started),recent_output=[{"category":e[1],"text":e[2]} for e in oracle.started(after=old)])
             if dispatcher:dispatcher.stop();dispatcher=None
             if session:session.close();session=None
             if browser and browser.poll() is None:

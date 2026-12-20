@@ -1,0 +1,52 @@
+name: Eyes-free Windows validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/eyesfree-validation.yml'
+      - 'relay/reading/**'
+      - 'relay/session.py'
+      - 'relay/skills.py'
+      - 'relay/agent/accessibility_benchmark.py'
+permissions:
+  contents: read
+jobs:
+  eyes-free:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install -r packaging/requirements.lock
+          python -m pip install -e ".[dev,voice,percept,daily]"
+      - name: Regression tests
+        shell: pwsh
+        run: |
+          $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-test-data"
+          $env:RELAY_OFFLINE = "1"
+          python -m pytest tests/test_accessibility08.py tests/test_daily.py tests/test_frontier07.py tests/test_frontier06.py -m "not integration" -o addopts="" -q
+          if ($LASTEXITCODE -ne 0) { throw "Regression failed" }
+      - name: Download actual speech models
+        run: python -m relay --setup-models
+      - name: Run real eyes-free fixture
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-validation-data"
+          $env:RELAY_OFFLINE = "1"
+          $env:RELAY_BENCHMARK_DISPOSABLE = "1"
+          python -m relay --accessibility-benchmark ACCESSIBILITY_RESULTS.json
+          if ($LASTEXITCODE -ne 0) { throw "Benchmark runner failed" }
+          $result = Get-Content ACCESSIBILITY_RESULTS.json -Raw | ConvertFrom-Json
+          if ($result.passed -ne 7 -or $result.attempted -ne 7) { throw "Not all eyes-free checks passed: $($result.passed)/$($result.attempted)" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eyes-free-results
+          path: ACCESSIBILITY_RESULTS.json

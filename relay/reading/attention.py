@@ -29,7 +29,14 @@ def identity(snap):
                       e.states.get("selected") and visible(e)))
     docs=[e for e in snap.elements if e.role=="Document" and visible(e)]
     if snap.focus and snap.focus.role=="Document" and visible(snap.focus):
-        docs=[snap.focus]
+        # Choosing the focus proxy when exactly one real document is present
+        # causes identity churn merely from a focus change.
+        if not docs:
+            docs=[snap.focus]
+        elif len(docs)>1:
+            matched=[e for e in docs if e.stable_id and e.stable_id==snap.focus.stable_id]
+            if len(matched)==1:
+                docs=matched
     # Prefer the visible named/document-content identity; do not key on geometry
     # because a resize or scroll is not a different document. Values are hashed,
     # never kept for later speech or diagnostic output.

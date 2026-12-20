@@ -248,7 +248,11 @@ class Session:
                 old, self._last_snapshot = self._last_snapshot, snap
                 from relay.reading.attention import identity, changed
                 if changed(identity(old),identity(snap)):
-                    self._invalidate_screen_reading()
+                    # Compare against the active reading, not a previous event
+                    # that might have been delivered just after a new read.
+                    with self.reader._lock:
+                        if self._reading_attention and changed(self._reading_attention,identity(snap)):
+                            self._invalidate_screen_reading(self._reading_watch_stop)
                     self.ctx.last_narrated = snap
                     self.ctx.references.clear()
                     self.ctx.last_ref_key = None
@@ -347,49 +351,58 @@ class Session:
         except Exception:
             return None
 
-    def _invalidate_screen_reading(self):
-        if getattr(self,"_reading_scope",None) is not None:
-            self._reading_scope = None
-            self._reading_attention = None
-            self._reading_revision = None
-            stop=getattr(self,"_reading_watch_stop",None)
-            if stop is not None:
-                stop.set()
-            self.reader.clear()
-            if self.last_activity == "reading":
-                self.last_activity = ""
-            self.runner.last_said = ""
+    def _invalidate_screen_reading(self, expected_watch=None):
+        # The reader lock is also held by its callbacks; use one lock order.
+        # An old watcher must never clear newly loaded content in the same tab.
+        with self.reader._lock:
+            if expected_watch is not None and self._reading_watch_stop is not expected_watch:
+                return
+            if getattr(self,"_reading_scope",None) is not None:
+                self._reading_scope = None
+                self._reading_attention = None
+                self._reading_revision = None
+                stop=getattr(self,"_reading_watch_stop",None)
+                self._reading_watch_stop = None
+                if stop is not None:
+                    stop.set()
+                self.reader.clear()
+                if self.last_activity == "reading":
+                    self.last_activity = ""
+                self.runner.last_said = ""
 
     def _reading_current(self):
-        if self._reading_scope is not None and self.screen_scope() != self._reading_scope:
-            self._invalidate_screen_reading()
-            return False
-        from relay.reading.attention import identity,changed
-        expected=getattr(self,"_reading_attention",None)
-        if expected and changed(expected,identity(getattr(self.worker,"live",None))):
-            self._invalidate_screen_reading()
-            return False
-        return True
+        with self.reader._lock:
+            watch=self._reading_watch_stop
+            if self._reading_scope is not None and self.screen_scope() != self._reading_scope:
+                self._invalidate_screen_reading(watch)
+                return False
+            from relay.reading.attention import identity,changed
+            expected=getattr(self,"_reading_attention",None)
+            if expected and changed(expected,identity(getattr(self.worker,"live",None))):
+                self._invalidate_screen_reading(watch)
+                return False
+            return True
 
     def start_reading(self, text: str, title: str = "", intro: bool = True, scope=None, content_probe=None) -> None:
-        self._invalidate_screen_reading()
-        self.reader.clear()
-        if self.speech is not None and hasattr(self.speech,"cancel_categories"):
-            self.speech.cancel_categories("ambient","progress","reader")
-        self._reading_scope = scope
-        self._reading_attention = None
-        from relay.reading.attention import content_revision
-        self._reading_revision=content_revision(text) if scope is not None and content_probe else None
-        if scope is not None and not self._reading_current():
-            self.say("The active window changed. Say read the page again.", _REQ)
-            return
-        self.reader.load(text, title=title)
-        self.last_activity = "reading"
-        if scope is not None:
-            from relay.reading.attention import identity
-            self._reading_attention=identity(self.worker.live)
-            self._start_reading_watch(scope,content_probe)
-        self.reader.read_all(intro=intro)
+        with self.reader._lock:
+            self._invalidate_screen_reading()
+            self.reader.clear()
+            if self.speech is not None and hasattr(self.speech,"cancel_categories"):
+                self.speech.cancel_categories("ambient","progress","reader")
+            self._reading_scope = scope
+            self._reading_attention = None
+            from relay.reading.attention import content_revision
+            self._reading_revision=content_revision(text) if scope is not None and content_probe else None
+            if scope is not None and not self._reading_current():
+                self.say("The active window changed. Say read the page again.", _REQ)
+                return
+            self.reader.load(text, title=title)
+            self.last_activity = "reading"
+            if scope is not None:
+                from relay.reading.attention import identity
+                self._reading_attention=identity(self.worker.live)
+                self._start_reading_watch(scope,content_probe)
+            self.reader.read_all(intro=intro)
 
     def _start_reading_watch(self,scope,content_probe=None):
         """Watch active reads even when a browser changes content in the same tab
@@ -409,7 +422,7 @@ class Session:
                     return
                 if self.screen_scope()!=scope:
                     if still_current():
-                        self._invalidate_screen_reading()
+                        self._invalidate_screen_reading(stop)
                     return
         threading.Thread(target=foreground_watch,daemon=True,name="reading-foreground").start()
         def watch():
@@ -420,14 +433,14 @@ class Session:
                 if self._reading_scope!=scope or self._reading_watch_stop is not stop:
                     break
                 if self.screen_scope()!=scope:
-                    self._invalidate_screen_reading()
+                    self._invalidate_screen_reading(stop)
                     break
                 snap=self.worker.observe_fresh(.7)
                 if stop.is_set() or self._reading_watch_stop is not stop:
                     break
                 current=identity(snap)
                 if current and (changed(self._reading_attention,current) or snap.dialogs):
-                    self._invalidate_screen_reading()
+                    self._invalidate_screen_reading(stop)
                     break
                 if current and not self._reading_attention:
                     self._reading_attention=current
@@ -442,12 +455,12 @@ class Session:
                     if ok and isinstance(result,str) and result.strip():
                         missing=0
                         if content_revision(result)!=self._reading_revision:
-                            self._invalidate_screen_reading()
+                            self._invalidate_screen_reading(stop)
                             break
                     else:
                         missing+=1
                         if missing>=2:
-                            self._invalidate_screen_reading()
+                            self._invalidate_screen_reading(stop)
                             break
         threading.Thread(target=watch,daemon=True,name="reading-attention").start()
 

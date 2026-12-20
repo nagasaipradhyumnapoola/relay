@@ -1716,6 +1716,17 @@ class Skills:
         from relay.reading.attention import identity,changed
         initial=identity(self.s.worker.observe_fresh(2.0))
         title, body, probe = self._document_source()
+        current=identity(self.s.worker.observe_fresh(2.0))
+        # Single retry of a same-window transition. A click/refresh can change
+        # the document during the initial read; reacquire the latest content,
+        # never announce the old body or ask the user to repeat unnecessarily.
+        if scope == self.s.screen_scope() and changed(initial,current):
+            initial=current
+            title,body,probe=self._document_source()
+            current=identity(self.s.worker.observe_fresh(2.0))
+        if scope != self.s.screen_scope() or changed(initial,current):
+            self.say("The active tab changed. Say read the page again.")
+            return
         if not body:
             probe=None
             self.say(
@@ -1726,8 +1737,7 @@ class Skills:
         if not body:
             self.say("I couldn't find any text to read on this screen.")
             return
-        current=identity(self.s.worker.observe_fresh(2.0))
-        if scope != self.s.screen_scope() or changed(initial,current):
+        if scope != self.s.screen_scope():
             self.say("The active tab changed. Say read the page again.")
             return
         self.s.start_reading(body, title=_short_title(title), intro=False, scope=scope,content_probe=probe)
