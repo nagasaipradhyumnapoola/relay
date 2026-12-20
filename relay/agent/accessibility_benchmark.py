@@ -70,7 +70,7 @@ class AudioOracle:
                     (category is None or e[1]==category)]
 
 
-def fixture_server(hits,revision):
+def fixture_server(hits,revision,reset,reset_ack):
     page="""<!doctype html><meta charset=utf-8><title>Relay eyes free acceptance</title>
 <main id="article"><h1>Autumn reading</h1>
 <p>The amber lighthouse stands beside a quiet river. A small yellow boat waits near the cedar bridge.</p>
@@ -78,9 +78,18 @@ def fixture_server(hits,revision):
 <button id="next">Next article</button><button id="wrong">Wrong article</button></main>
 <script>
 function later(){document.getElementById('article').innerHTML='<h1>Winter reading</h1><p>A snowy mountain rises above a green train. This is the new article.</p><p>The winter garden is filled with blue flowers.</p>';}
-document.getElementById('next').onclick=()=>{fetch('/hit',{method:'POST',body:'next'});later();};
-document.getElementById('wrong').onclick=()=>fetch('/hit',{method:'POST',body:'wrong'});
-let changed=false;setInterval(async()=>{if(!changed&&(await(await fetch('/revision')).text())==='1'){changed=true;later();}},200);
+const original=document.getElementById('article').innerHTML;
+function bind(){document.getElementById('next').onclick=()=>{fetch('/hit',{method:'POST',body:'next'});later();};
+document.getElementById('wrong').onclick=()=>fetch('/hit',{method:'POST',body:'wrong'});}
+bind();
+let changed=false,resetDone=false;
+setInterval(async()=>{
+if(!resetDone&&(await(await fetch('/reset')).text())==='1'){
+ resetDone=true;document.getElementById('article').innerHTML=original;bind();
+ await fetch('/reset-ack',{method:'POST'});
+}
+if(!changed&&(await(await fetch('/revision')).text())==='1'){changed=true;later();}
+},200);
 </script>"""
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*_):pass
@@ -88,9 +97,10 @@ let changed=false;setInterval(async()=>{if(!changed&&(await(await fetch('/revisi
             if self.path=="/revision":
                 body=b"1" if revision.is_set() else b"0"
                 mime="text/plain"
-            elif self.path in ("/","/revision-fixture"):
-                html=page.replace("Relay eyes free acceptance","Relay revision acceptance") if self.path=="/revision-fixture" else page
-                body=html.encode();mime="text/html; charset=utf-8"
+            elif self.path=="/reset":
+                body=b"1" if reset.is_set() else b"0";mime="text/plain"
+            elif self.path=="/":
+                body=page.encode();mime="text/html; charset=utf-8"
             else:
                 self.send_error(404);return
             self.send_response(200);self.send_header("Content-Type",mime)
@@ -99,6 +109,8 @@ let changed=false;setInterval(async()=>{if(!changed&&(await(await fetch('/revisi
             if self.path=="/hit":
                 hit=self.rfile.read(min(20,int(self.headers.get("Content-Length",0)))).decode("ascii","ignore")
                 hits.append((hit,time.perf_counter()));self.send_response(204);self.end_headers()
+            elif self.path=="/reset-ack":
+                reset_ack.set();self.send_response(204);self.end_headers()
             else:self.send_error(404)
     server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
     threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -192,7 +204,7 @@ def run(report_path):
         from relay.system.apps import AppCatalog
         import psutil
         with tempfile.TemporaryDirectory(prefix="relay-eyesfree-",ignore_cleanup_errors=True) as folder:
-            hits=[];revision=threading.Event();server=fixture_server(hits,revision)
+            hits=[];revision=threading.Event();reset=threading.Event();reset_ack=threading.Event();server=fixture_server(hits,revision,reset,reset_ack)
             browser=subprocess.Popen([str(edge),f"--user-data-dir={Path(folder)/'edge'}","--no-first-run",
                  "--disable-sync","--disable-background-networking",f"--app=http://127.0.0.1:{server.server_port}/"])
             window=_wait_window("Relay eyes free acceptance")
@@ -241,12 +253,13 @@ def run(report_path):
             # Reload the original article, read it, then mutate at the same title
             # without any Relay command. Stale cursor and audio must stop.
             session.stop_speaking();q.wait_idle(3)
-            revision_browser=subprocess.Popen([str(edge),f"--user-data-dir={Path(folder)/'revision-edge'}","--no-first-run",
-                 "--disable-sync","--disable-background-networking",f"--app=http://127.0.0.1:{server.server_port}/revision-fixture"])
-            revision_window=_wait_window("Relay revision acceptance")
-            if not revision_window:
-                skipped("live_same_title_revision","Independent revision fixture not observable")
+            # Reset data independently without launching a competing window.
+            # The server acknowledges that the real browser changed its DOM.
+            reset.set()
+            if not reset_ack.wait(5):
+                skipped("live_same_title_revision","Fixture reset was not acknowledged")
                 return 0
+            time.sleep(.55)
             old=command("Read the page.")
             old_started=wait_for(lambda:[e for e in oracle.started("reader",old) if "lighthouse" in e[2].lower()],18)
             changed_at=time.perf_counter();revision.set()

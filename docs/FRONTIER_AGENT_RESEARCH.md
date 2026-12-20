@@ -123,3 +123,15 @@ real foreground is authoritative, partially loaded headings receive a bounded
 retry, and full document revision governs same-window changes. The release
 includes actual synthetic voice/GUI evidence; it remains a small suite and
 does not demonstrate full Skydive parity or a real blind-user trial.
+
+
+The independent validation branch run 50653641608 kept the same real browser
+window and reset the fixture DOM through an acknowledged local-server event
+between the two tests. This removed the competing foreground window as a
+confounder without changing any pass criterion: 7/7 passed, command-to-click
+989 ms, new article audio 1.63 s, content revision invalidation 1.13 s, zero
+stale paragraph starts, one PCM player. The previous separate-window runs
+were 6/7 because reading was prematurely invalidated during fixture setup.
+Foreground-switch behaviour remains separately guarded and is not claimed
+as a guarantee of all cross-app cases. The release gate now uses the
+independently reset same-window fixture.

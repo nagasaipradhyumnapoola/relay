@@ -87,7 +87,7 @@ jobs:
             & "$extract/relay-cli.exe" $arg
             if ($LASTEXITCODE -ne 0) { throw "Packaged Relay failed $arg" }
           }
-      - name: Test actual offline voice and eyes-free Windows workflows
+      - name: Test actual offline voice and independently reset same-window reading workflows
         shell: pwsh
         timeout-minutes: 12
         run: |
