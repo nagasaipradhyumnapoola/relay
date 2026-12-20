@@ -86,3 +86,19 @@ half-duplex listening and the push-to-talk/emergency-stop hotkeys to avoid self-
 External screen readers are separate audio processes; Relay suppresses its
 unsolicited focus narration when one is detected, but cannot guarantee external
 audio never overlaps. A blind-user trial with real hardware is still required.
+
+
+### v0.8.1 reading handoff
+
+The v0.8.0 packaged report was **5/7**: all audio checks passed, the correct
+button was clicked, but the second read and subsequent revision case failed.
+A generation-specific reader lock, identity stabilization and bounded fresh
+same-window read retry address this race. The follow-up Windows source run
+50650626887 passed both live cases: 1.82 s spoken command to click, 2.18 s to
+the new article body, 506 ms old-cursor invalidation and no stale paragraphs.
+Its separate acoustic check misrecognized the difficult word lighthouse with
+a command-biased recognizer, so the acceptance fixture now independently
+transcribes four simple facts with the wake prompt disabled and requires all
+four facts in order. The release pipeline requires all seven checks to pass,
+including real GUI tasks, before publication. This is still not a blind-user
+study or comprehensive frontier agent evaluation.

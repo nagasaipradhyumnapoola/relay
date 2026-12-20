@@ -197,7 +197,9 @@ class SpeechQueue:
                         dropped += self._cancel_locked(lambda x: x.category in
                             ("reader", "requested", "task", "progress", "ambient", "cue"))
                     elif it.category in ("requested", "reader", "task"):
-                        dropped += self._cancel_locked(lambda x: x.category == "ambient")
+                        # An actual answer/result supersedes the preview. Never
+                        # announce "going to" after reporting completion.
+                        dropped += self._cancel_locked(lambda x: x.category in _EPHEMERAL)
                     self._sequence += 1
                     it.sequence = self._sequence
                     self._q.append(it)

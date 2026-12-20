@@ -1,6 +1,6 @@
 [project]
 name = "relay"
-version = "0.8.0"
+version = "0.8.1"
 description = "RELAY — Windows-first, offline-first, voice-first accessibility assistant for blind and visually impaired people."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

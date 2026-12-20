@@ -134,7 +134,7 @@ def run(report_path):
         # Ordered read from actual generated speech, not mocked phrases.
         reader=Reader(lambda text,cb:q.say(text,on_done=cb,category="reader"),lambda _:None,
                       interrupt=lambda:q.cancel_categories("reader"),prefetch=2)
-        parts=["The amber lighthouse stands beside a quiet river. A yellow boat is waiting.",
+        parts=["The sun is bright. The sky is blue. The grass is green. The house is white.",
                "The green train travels past the snowy mountain. The blue garden is nearby.",
                "The small wooden ferry reaches the cedar bridge. The evening sky is clear."]
         reader.load("\n\n".join(parts))
@@ -150,8 +150,18 @@ def run(report_path):
         # Independently decode the actual first PCM sample to ensure the output
         # is the intended content, not only a successful queue receipt.
         sample=oracle.samples[0] if oracle.samples else None
-        transcript=stt.transcribe(np.frombuffer(pcm16(sample[1],sample[2]),dtype=np.int16).astype(np.float32)/32768) if sample else ""
-        task("audible_content",all(w in transcript.lower().replace("light house","lighthouse") for w in ("lighthouse","river")), decoded_pcm=transcript)
+        # The command recognizer is biased toward "Hey Relay"; disable that
+        # bias only while independently transcribing the actual reading PCM.
+        # Use easily distinguished words, and check all four facts in order.
+        prior_prompt=stt.prompt
+        try:
+            stt.prompt=None
+            transcript=stt.transcribe(np.frombuffer(pcm16(sample[1],sample[2]),dtype=np.int16).astype(np.float32)/32768) if sample else ""
+        finally:
+            stt.prompt=prior_prompt
+        import re
+        check=r"\bsun\s+is\s+bright\b.*\bsky\s+is\s+blue\b.*\bgrass\s+is\s+green\b.*\bhouse\s+is\s+white\b"
+        task("audible_content",bool(re.search(check,transcript.lower(),flags=re.S)),decoded_pcm=transcript)
         start=time.perf_counter()
         q.say("The old article must stop immediately. This sentence should not finish.",category="reader")
         q.say("Obsolete paragraph after the current reading.",category="reader")

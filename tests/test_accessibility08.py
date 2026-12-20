@@ -149,3 +149,17 @@ def test_scoped_stop_does_not_discard_confirmation():
         assert h.started() == ["confirm this operation"]
     finally:
         h.q.shutdown()
+
+
+def test_outcome_supersedes_stale_preview():
+    h = Harness()
+    try:
+        h.q.say("Going to click", category="progress")
+        assert until(lambda: h.started() == ["Going to click"])
+        h.q.say("Old pending preview", category="progress")
+        h.q.say("Clicked", category="task")
+        assert h.q.wait_idle(3)
+        assert h.started() == ["Going to click", "Clicked"]
+        assert h.peak == 1
+    finally:
+        h.q.shutdown()
