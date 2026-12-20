@@ -895,8 +895,12 @@ def test_with_a_screen_reader_running_focus_moves_are_not_repeated():
     )
 
     class W:
+        def __init__(self):
+            self.calls = 0
+
         def observe(self, timeout=2):
-            return after
+            self.calls += 1
+            return before if self.calls == 1 else after
 
     for reader_on, expect_focus_line in ((False, True), (True, False)):
         spoken, ctx = [], TaskContext("t")

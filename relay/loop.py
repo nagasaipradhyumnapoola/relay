@@ -45,7 +45,7 @@ FRAME_S = 0.03
 PREROLL_FRAMES = 10  # 300 ms kept before speech onset
 MAX_UTTERANCE_S = 15.0
 PTT_WAIT_S = 8.0  # after the chirp, how long to wait for speech to start (generous window)
-SPEAKING_TAIL_S = 0.45  # ignore the mic this long after RELAY stops talking
+SPEAKING_TAIL_S = 0.20  # short acoustic tail, not a full extra pause after every cue
 MIN_VOICED_S = 0.50  # "Relay, …" has at least this much actual voice
 MIN_ARMED_VOICED_S = 0.26  # actual spoken commands have at least ~260 ms of voiced frames
 MIN_RMS = 0.004  # absolute floor (~ -48 dBFS)
@@ -245,6 +245,8 @@ class VoiceLoop:
         self._clock = clock
         self._threaded = threaded
         self._lock = threading.Lock()
+        self._decode_lock=threading.Lock()
+        self._utterance_epoch=0
         self._custom_seg = segmenter_factory is not None
         self._mic = None
         self._armed = False  # listening for a command without a wake word
@@ -283,6 +285,8 @@ class VoiceLoop:
         return self._rms(pcm) >= max(MIN_RMS, NOISE_MARGIN * self._noise_rms)
 
     def _state(self, state: str) -> None:
+        if self.speech is not None and hasattr(self.speech,"set_listening"):
+            self.speech.set_listening(state in ("listening","transcribing"))
         if self.bus is not None:
             self.bus.emit("voice.state", to=state)
 
@@ -298,6 +302,7 @@ class VoiceLoop:
         """Talk key pressed: stop RELAY talking, chirp, and listen for one command."""
         self._interrupt()
         with self._lock:
+            self._utterance_epoch+=1
             self._armed = True
             self._reset()
             self._armed_until = self._clock() + PTT_WAIT_S + 0.5
@@ -313,6 +318,7 @@ class VoiceLoop:
             if not self._armed:
                 return
             was_armed = True
+            epoch=self._utterance_epoch
             self._armed = False
             # Grab all captured audio
             if len(self._buf) >= int(0.18 / FRAME_S * FRAME_BYTES) or (self._in_utt and len(self._buf) > 0):
@@ -327,10 +333,10 @@ class VoiceLoop:
             self._state("transcribing")
             if self._threaded:
                 threading.Thread(
-                    target=self.on_utterance, args=(pcm, True), name="stt", daemon=True
+                    target=self.on_utterance, args=(pcm, True, epoch), name="stt", daemon=True
                 ).start()
             else:
-                self.on_utterance(pcm, True)
+                self.on_utterance(pcm, True, epoch)
         else:
             self._state("idle")
 
@@ -342,6 +348,7 @@ class VoiceLoop:
             return
         now = self._clock()
         with self._lock:
+            epoch=self._utterance_epoch
             if self._relay_is_talking() and not self.headphones:
                 if self._in_utt or self._preroll:
                     self._reset()  # never capture RELAY's own voice
@@ -416,12 +423,21 @@ class VoiceLoop:
             self._state("transcribing")
             if self._threaded:
                 threading.Thread(
-                    target=self.on_utterance, args=(pcm, was_armed), name="stt", daemon=True
+                    target=self.on_utterance, args=(pcm, was_armed, epoch), name="stt", daemon=True
                 ).start()
             else:
-                self.on_utterance(pcm, was_armed)
+                self.on_utterance(pcm, was_armed, epoch)
 
-    def on_utterance(self, pcm_bytes: bytes, prompted: bool = False) -> None:
+    def on_utterance(self, pcm_bytes: bytes, prompted: bool = False, epoch=None) -> None:
+        # A new talk-key session supersedes a late result from an earlier capture.
+        # Serial inference prevents concurrent access to the same STT runtime.
+        epoch=self._utterance_epoch if epoch is None else epoch
+        with self._decode_lock:
+            if epoch!=self._utterance_epoch:
+                return
+            self._decode_utterance(pcm_bytes,prompted,epoch)
+
+    def _decode_utterance(self, pcm_bytes: bytes, prompted: bool, epoch) -> None:
         import numpy as np
 
         if not pcm_bytes:
@@ -437,6 +453,8 @@ class VoiceLoop:
                 and not self._open_mic()
             ):
                 local_text = local.transcribe(audio)
+                if epoch!=self._utterance_epoch:
+                    return
                 if self.headphones and self._relay_is_talking() and immediate_control(local_text):
                     self._state("idle")  # "stop" over RELAY: handled on this PC
                     self.on_transcript(local_text, False)
@@ -461,10 +479,14 @@ class VoiceLoop:
                 prompted = gated = True  # addressed to RELAY: use the online one
             text = self.stt.transcribe(audio)
         except Exception as e:  # a bad decode must not kill the loop
+            if epoch!=self._utterance_epoch:
+                return
             log.warning("STT failed: %s", e)
             if prompted:
                 self._say("Sorry, I couldn't process that. Please try again.")
             self._state("idle")
+            return
+        if epoch!=self._utterance_epoch:
             return
         if gated:  # drop "Really," the online one also heard
             near, near_rest = detect_wake_near_miss(text or "")
@@ -488,13 +510,10 @@ class VoiceLoop:
                 self._say("Yes? What would you like to do?")
                 self.rearm()
                 return
-            if self.speech is not None:
-                try:
-                    from relay.audio.earcons import earcon
-
-                    self.speech.play(*earcon("heard"))
-                except Exception:
-                    pass
+            # Capture completion already played the heard cue. Do not enqueue
+            # a second cue or stale output ahead of the actual answer.
+            if self._relay_is_talking():
+                self._interrupt()
             self.dispatch(rest if woke else text)
             return
         if self._open_mic():

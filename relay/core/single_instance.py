@@ -26,6 +26,8 @@ class SingleInstance:
 
     def acquire(self) -> bool:
         """Return True if this process now holds the single-instance lock."""
+        if self._fh is not None:
+            return True
         if os.name == "nt":
             try:
                 import ctypes

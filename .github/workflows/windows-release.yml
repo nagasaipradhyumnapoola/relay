@@ -34,7 +34,7 @@ jobs:
         run: |
           $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-test-data"
           $env:RELAY_OFFLINE = "1"
-          python -m pytest tests/test_frontier07.py tests/test_frontier06.py tests/test_zero_setup.py tests/test_frontier_agent.py tests/test_delta_engine_60_steps.py tests/test_safety.py tests/test_llm.py tests/test_52_chains.py -o addopts="" -q
+          python -m pytest tests/test_accessibility08.py tests/test_audio.py tests/test_daily.py tests/test_headphones.py tests/test_frontier07.py tests/test_frontier06.py tests/test_zero_setup.py tests/test_frontier_agent.py tests/test_delta_engine_60_steps.py tests/test_safety.py tests/test_llm.py tests/test_52_chains.py tests/test_perception.py tests/test_goals_workspace.py tests/test_foundation.py -m "not integration" -o addopts="" -q
           if ($LASTEXITCODE -ne 0) { throw "Agent regression tests failed" }
           Remove-Item Env:RELAY_OFFLINE
           Remove-Item Env:RELAY_DATA_DIR
@@ -87,6 +87,25 @@ jobs:
             & "$extract/relay-cli.exe" $arg
             if ($LASTEXITCODE -ne 0) { throw "Packaged Relay failed $arg" }
           }
+      - name: Test actual offline voice and eyes-free Windows workflows
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $extract = "$env:RUNNER_TEMP/relay-extracted"
+          $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-accessibility-data"
+          $env:RELAY_OFFLINE = "1"
+          $env:HTTP_PROXY = "http://127.0.0.1:9"
+          $env:HTTPS_PROXY = "http://127.0.0.1:9"
+          $env:RELAY_BENCHMARK_DISPOSABLE = "1"
+          $report = Join-Path (Resolve-Path release).Path "ACCESSIBILITY_RESULTS.json"
+          & "$extract/relay-cli.exe" --accessibility-benchmark $report
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $report)) { throw "Accessibility acceptance report missing" }
+          $result = Get-Content $report -Raw | ConvertFrom-Json
+          $required = @("offline_voice_command","continuous_reading","audible_content","barge_in_and_stale_queue","no_overlapping_or_queued_background")
+          foreach ($name in $required) {
+            if (-not ($result.tasks | Where-Object { $_.name -eq $name -and $_.status -eq "passed" })) { throw "Required offline voice check failed: $name" }
+          }
+          Write-Host "Eyes-free acceptance: $($result.passed)/$($result.attempted) attempted; status $($result.status)"
       - name: Score actual bundled model on generated semantic and visual tasks
         shell: pwsh
         timeout-minutes: 15
@@ -119,7 +138,7 @@ jobs:
       - name: Generate asset checksums
         shell: pwsh
         run: |
-          Get-FileHash release/Relay-Setup.exe,release/relay-windows-x64.zip,release/BENCHMARK_RESULTS.json,release/PLANNER_RESULTS.json | ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content -Encoding ascii release/SHA256SUMS.txt
+          Get-FileHash release/Relay-Setup.exe,release/relay-windows-x64.zip,release/BENCHMARK_RESULTS.json,release/PLANNER_RESULTS.json,release/ACCESSIBILITY_RESULTS.json | ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content -Encoding ascii release/SHA256SUMS.txt
       - name: Publish verified release assets
         shell: pwsh
         env:
@@ -129,13 +148,14 @@ jobs:
           $tag = "v$version"
           $bench = Get-Content release/BENCHMARK_RESULTS.json -Raw | ConvertFrom-Json
           $planner = Get-Content release/PLANNER_RESULTS.json -Raw | ConvertFrom-Json
-          $notes = "Windows 10/11 x64. Free unsigned single-file installer with offline speech and local Qwen3-VL 2B AI. No personal key, model download, account or setup wizard required. Exact local sequences and selected-text transfers without model inference, compact semantic planning, bounded recovery, coalesced desktop events, full-content reading revision checks. Pixel-only actions require spoken confirmation; no claim of guaranteed arbitrary task success. Automated offline speech and vision smoke tests passed. Live benchmark: $($bench.passed)/$($bench.attempted) attempted, status $($bench.status). Inspect BENCHMARK_RESULTS.json (skipped/unavailable cases are not passes). Actual bundled model synthetic planner score: $($planner.passed)/$($planner.attempted) attempted, status $($planner.status); see PLANNER_RESULTS.json. Synthetic states are NOT real desktop actions. This is a small acceptance suite, not OSWorld or proof of Skydive parity. SHA-256 checksums included."
+          $access = Get-Content release/ACCESSIBILITY_RESULTS.json -Raw | ConvertFrom-Json
+          $notes = "Windows 10/11 x64. Free unsigned single-file installer with offline speech and local Qwen3-VL 2B AI. No personal key, model download, account or setup wizard required. Exact local sequences and selected-text transfers without model inference, compact semantic planning, bounded recovery, coalesced desktop events, full-content reading revision checks. Pixel-only actions require spoken confirmation; no claim of guaranteed arbitrary task success. Automated offline speech and vision smoke tests passed. Prioritized single audio output, pre-synthesized reading, fast stale-content cancellation, and non-blocking action feedback. Eyes-free acceptance: $($access.passed)/$($access.attempted) attempted, status $($access.status); see ACCESSIBILITY_RESULTS.json for actual-model PCM and live GUI results. No physical microphone/speaker or blind-user trial; skipped cases are not passes. Live benchmark: $($bench.passed)/$($bench.attempted) attempted, status $($bench.status). Inspect BENCHMARK_RESULTS.json (skipped/unavailable cases are not passes). Actual bundled model synthetic planner score: $($planner.passed)/$($planner.attempted) attempted, status $($planner.status); see PLANNER_RESULTS.json. Synthetic states are NOT real desktop actions. This is a small acceptance suite, not OSWorld or proof of Skydive parity. SHA-256 checksums included."
           gh release view $tag --repo "$env:GITHUB_REPOSITORY" 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag release/Relay-Setup.exe release/relay-windows-x64.zip release/BENCHMARK_RESULTS.json release/PLANNER_RESULTS.json release/SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title "Relay $version - Windows x64" --notes "$notes" --latest
+            gh release create $tag release/Relay-Setup.exe release/relay-windows-x64.zip release/BENCHMARK_RESULTS.json release/PLANNER_RESULTS.json release/ACCESSIBILITY_RESULTS.json release/SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title "Relay $version - Windows x64" --notes "$notes" --latest
             if ($LASTEXITCODE -ne 0) { throw "Release creation failed" }
           } else {
-            gh release upload $tag release/Relay-Setup.exe release/relay-windows-x64.zip release/BENCHMARK_RESULTS.json release/PLANNER_RESULTS.json release/SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --clobber
+            gh release upload $tag release/Relay-Setup.exe release/relay-windows-x64.zip release/BENCHMARK_RESULTS.json release/PLANNER_RESULTS.json release/ACCESSIBILITY_RESULTS.json release/SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --clobber
             if ($LASTEXITCODE -ne 0) { throw "Release asset upload failed" }
             gh release edit $tag --repo "$env:GITHUB_REPOSITORY" --draft=false --prerelease=false --latest --title "Relay $version - Windows x64" --notes "$notes"
             if ($LASTEXITCODE -ne 0) { throw "Release publication failed" }

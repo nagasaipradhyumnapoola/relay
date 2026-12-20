@@ -22,6 +22,7 @@ _QUOTED = re.compile(r'^type\s+"([^"\r\n]{1,1500})"$', re.I)
 _LABEL = re.compile(r"^(click|open|switch to)\s+([\w .()'-]{1,100})$", re.I)
 _COMPLEX = re.compile(r"\b(?:and|or|until|unless|after|before|which|where|when|then|first|last|all|any)\b", re.I)
 _TRANSFER = re.compile(r"^copy\s+(?:the\s+)?selected text\s+(?:into|to)\s+(?:the\s+)?open\s+(notepad|word|wordpad|excel|libreoffice writer|libreoffice calc)(?:\s+window)?[.]?$",re.I)
+_WINDOW = re.compile(r'^switch to (?:the )?(?:open )?window (?:titled|named|called)\s+["\']?([^"\'\r\n]{1,150}?)["\']?[.!]?$', re.I)
 _EDITORS={"notepad":{"notepad.exe"},"word":{"winword.exe"},"wordpad":{"wordpad.exe"},
           "excel":{"excel.exe"},"libreoffice writer":{"soffice.exe","soffice.bin"},
           "libreoffice calc":{"soffice.exe","soffice.bin"}}
@@ -40,6 +41,10 @@ def compile_steps(goal: str) -> tuple[ExplicitStep, ...]:
     steps = []
     for clause in clauses:
         clause = clause.strip()
+        win=_WINDOW.fullmatch(clause)
+        if win:
+            steps.append(ExplicitStep("switch_title",win[1].strip()))
+            continue
         m = _QUOTED.fullmatch(clause)
         if m:
             steps.append(ExplicitStep("type", m[1]))
@@ -89,14 +94,16 @@ def ground(step: ExplicitStep, frame, workspace=None, destination=None):
                 return None
             return {"action":"insert_capture","target":hits[0],"slot":"selected_text"}
         return {"action":"type","target":hits[0],"text":step.argument}
-    if step.action in ("open","switch"):
+    if step.action in ("open","switch","switch_title"):
         names = [n for n in frame.apps if n.casefold() == step.argument.casefold()]
-        if step.action == "switch":
+        if step.action in ("switch","switch_title"):
             windows = [(k,w) for k,w in frame.windows.items()
                        if w.title.casefold() == step.argument.casefold()]
             if len(windows) == 1:
                 return {"action":"switch_window","window":windows[0][0]}
             if len(windows) > 1:
+                return None
+            if step.action=="switch_title":
                 return None
         return {"action":step.action,"app":names[0]} if len(names) == 1 else None
     if step.action in ("scroll","key"):

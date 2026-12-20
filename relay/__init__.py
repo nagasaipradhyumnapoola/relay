@@ -1,4 +1,4 @@
-"""RELAY - local-first, voice-first Windows accessibility assistant.
+"""RELAY — local-first, voice-first Windows accessibility assistant.
 
 Subsystems (built phase by phase; see ../docs/04-phase-plan.md):
   core/          lifecycle, event bus, state machines, ids, cancellation,
@@ -26,7 +26,7 @@ import os as _os
 _os.environ.setdefault("KMP_BLOCKTIME", "0")
 _os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 
 def inference_threads() -> int:

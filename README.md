@@ -335,3 +335,12 @@ Relay is open source under the **MIT License**. Contributions, feature requests,
 <p align="center">
   <sub>Engineered for accessibility, safety, and transparent computer operation.</sub>
 </p>
+
+
+## v0.8 — eyes-free responsiveness
+
+- One prioritized Relay audio output; stale focus and progress announcements are dropped, and urgent prompts interrupt pending reading.
+- Continuous reading prepares the next paragraph while speaking, and stop/continue preserves the cursor.
+- Fast foreground and document-revision guards discard old tab content. Authorized routine actions no longer wait for a spoken preview.
+- Actual bundled offline speech acceptance and independently observed Windows action tests are published in [ACCESSIBILITY_RESULTS.json](https://github.com/nagasaipradhyumnapoola/relay/releases/latest/download/ACCESSIBILITY_RESULTS.json). Read the report for skips and failures; it is not a physical audio test or a blind-user study.
+- [Download the latest Windows installer](https://github.com/nagasaipradhyumnapoola/relay/releases/latest/download/Relay-Setup.exe). No model download or mandatory API key. Free and unsigned.

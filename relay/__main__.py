@@ -99,7 +99,7 @@ def _voice_selftest() -> int:
 
 
 def _observe() -> int:
-    """Read the current foreground window via UI Automation and describe it -
+    """Read the current foreground window via UI Automation and describe it —
     proves real perception on this machine."""
     from relay.diagnostics import setup_logging
     from relay.perception import UIAWorker
@@ -161,32 +161,21 @@ def _start(panel: bool = False, toggle: bool = False) -> int:
     setup_logging("INFO")
     from relay.core.single_instance import QuitSignal, SingleInstance
 
-    if toggle:
-        probe = SingleInstance()
-        if probe.acquire():
-            probe.release()  # not running: start it
-        elif QuitSignal.request():
-            return 0  # running: it says goodbye and closes
-    else:
-        probe = SingleInstance()
-        if not probe.acquire():
-            from relay.app import speak_once
-            from relay.config import Config
-            from relay.audio.hotkeys import spoken_combo
-
-            speak_once(
-                "Relay is already running. Press "
-                f"{spoken_combo(Config.load().push_to_talk_hotkey)} to talk to it."
-            )
-            return 1
-        probe.release()
+    probe=SingleInstance()
+    if not probe.acquire():
+        if toggle:
+            QuitSignal.request()
+            return 0
+        print("Relay is already running.")
+        return 1
 
     _starting_cue()
     try:
         from relay.app import RelayApp
 
-        return RelayApp(panel=panel).run()
+        return RelayApp(panel=panel,instance=probe,stop_startup_cue=_stop_starting_cue).run()
     except Exception as e:
+        _stop_starting_cue()
         get_logger("main").exception("Relay failed to start: %s", e)
         reason = str(e).split("\n")[0][:120] or type(e).__name__
         try:
@@ -198,6 +187,8 @@ def _start(panel: bool = False, toggle: bool = False) -> int:
         except Exception:
             print("Relay could not start:", reason)
         return 1
+    finally:
+        probe.release()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -214,6 +205,7 @@ def _main(argv: list[str] | None = None) -> int:
     p.add_argument("--local-ai-selftest", action="store_true", help="test bundled offline multimodal model")
     p.add_argument("--live-benchmark", metavar="REPORT_JSON", help="opt-in independently scored Windows benchmark (disposable desktop only)")
     p.add_argument("--planner-benchmark", metavar="REPORT_JSON", help="independently score bundled model on generated semantic and visual tasks; no desktop input")
+    p.add_argument("--accessibility-benchmark", metavar="REPORT_JSON", help="test actual speech models, audio scheduling and opt-in eyes-free live Windows tasks")
     p.add_argument(
         "--voice-selftest",
         action="store_true",
@@ -349,6 +341,9 @@ def _main(argv: list[str] | None = None) -> int:
     if args.planner_benchmark:
         from relay.agent.planner_benchmark import run
         return run(args.planner_benchmark)
+    if args.accessibility_benchmark:
+        from relay.agent.accessibility_benchmark import run
+        return run(args.accessibility_benchmark)
     if args.selftest:
         return _selftest()
     if args.voice_selftest:

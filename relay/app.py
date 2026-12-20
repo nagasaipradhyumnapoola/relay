@@ -74,11 +74,12 @@ def speak_once(text: str) -> None:
 
 class RelayApp:
     def __init__(
-        self, panel: bool = False, wake_required: bool | None = None, config: Config | None = None
+        self, panel: bool = False, wake_required: bool | None = None, config: Config | None = None,
+        instance=None, stop_startup_cue=None
     ) -> None:
         self.cfg = config or Config.load()
         self.panel = panel
-        self.instance = SingleInstance()
+        self.instance = instance or SingleInstance()
         self.bus = EventBus()
         self._quit = threading.Event()
         use_windows_defaults()  # follow the default device: headphones just work
@@ -88,6 +89,8 @@ class RelayApp:
         self._paused_for_privacy = ""
         self._announced_out = None
         self.tts = make_tts(prefer_piper=True)  # offline voice, always present
+        if stop_startup_cue is not None:
+            stop_startup_cue()  # BEFORE any session/queue can announce a window
         self.speech = SpeechQueue(self.tts)
         self.apps = AppCatalog()
         self.stt = WhisperSTT()  # offline recogniser
@@ -492,10 +495,7 @@ class RelayApp:
     def run(self) -> int:
         setup_logging("INFO")
         if not self.instance.acquire():
-            speak_once(
-                "Relay is already running. Press "
-                f"{spoken_combo(self.cfg.push_to_talk_hotkey)} to talk to it."
-            )
+            print("Relay is already running.")
             return 1
         try:
             threading.Thread(target=self._warm_up, name="stt-warmup", daemon=True).start()

@@ -1,4 +1,4 @@
-"""Session orchestrator - one utterance in, transparent narrated action out.
+"""Session orchestrator — one utterance in, transparent narrated action out.
 
 Parses the utterance, handles control words (stop/pause/continue/cancel/emergency),
 memory and accessibility commands directly, routes everyday skills (status, apps,
@@ -9,7 +9,7 @@ it never loops on its own.
 
 Turn-taking the user can rely on:
   * a pending high-risk confirmation only accepts its exact phrase (or cancel);
-  * a yes/no offer ("Do you want me to search the web instead?") takes yes or no -
+  * a yes/no offer ("Do you want me to search the web instead?") takes yes or no —
     anything else is treated as a new command;
   * a follow-up question ("What should the note say?") takes the next utterance;
   * in dictation, speech is typed, except control words and "stop dictation".
@@ -215,8 +215,9 @@ class Session:
         self.reader = Reader(
             speak_part=self._speak_part,
             say=lambda t: self.say(t, _REQ),
-            interrupt=self._interrupt_speech,
+            interrupt=self._interrupt_reading,
             on_event=self._emit,
+            prefetch=2 if speech is not None and hasattr(speech,"cancel_categories") else 1,
         )
         from relay.accessibility.coexist import ScreenReaderWatch
 
@@ -252,7 +253,7 @@ class Session:
                     self.ctx.references.clear()
                     self.ctx.last_ref_key = None
                     self.skills._last_list = None
-                if (not self.accessibility_mode or self.dictation or self._in_steps
+                if (not self.accessibility_mode or self.dictation or self._in_steps or getattr(self.runner,"acting",False)
                         or getattr(self, "_answering", False) or snap is None or old is None):
                     return
                 from relay.narration.delta import diff
@@ -268,7 +269,7 @@ class Session:
                     lines=critical_lines
                 # Existing screen readers already announce focus. Never speak over them.
                 if self.screen_reader.current()[0]:
-                    lines = [x for x in lines if not x.startswith("Focus is now")]
+                    lines = [x for x in lines if x.startswith("A dialog opened")]
                 # Idle narration prioritises dialogs, focus/window changes and avoids
                 # reading every browser animation or background result aloud.
                 lines = [x for x in lines if x.startswith((
@@ -281,10 +282,12 @@ class Session:
                     msg = " ".join(lines[:2])
                     now = time.monotonic()
                     critical = any(x.startswith("A dialog") for x in lines)
-                    if msg == self._ambient_signature or (not critical and now-self._ambient_last < .75):
+                    if msg == self._ambient_signature:
                         return
                     self._ambient_signature, self._ambient_last = msg, now
-                    self.say(msg, pol.Priority.CONFIRMATION if critical else pol.Priority.FOCUS)
+                    scope=self.screen_scope()
+                    self.runner.say(msg, pol.Priority.CONFIRMATION if critical else pol.Priority.FOCUS,
+                                    valid=lambda: self.accessibility_mode and self.screen_scope()==scope)
 
             self.bus.subscribe("perception.change", _on_perception_change)
 
@@ -297,7 +300,7 @@ class Session:
             self.bus.emit(kind, **data)
 
     def _speak_part(self, text: str, on_done) -> None:
-        """One part of a document being read (bypasses narration filtering - the user
+        """One part of a document being read (bypasses narration filtering — the user
         asked for it)."""
         if not self._reading_current():
             if on_done is not None:
@@ -306,7 +309,14 @@ class Session:
         if self.bus is not None:
             self.bus.emit("narration.say", text=text)
         if self.speech is not None:
-            self.speech.say(text, on_done=on_done)
+            if hasattr(self.speech,"cancel_categories"):
+                scope=self._reading_scope
+                watch=self._reading_watch_stop
+                self.speech.say(text,on_done=on_done,category="reader",
+                    valid=lambda: self._reading_watch_stop is watch and self._reading_scope==scope and
+                                  self._reading_current())
+            else:
+                self.speech.say(text, on_done=on_done)
             return
         if self._speak is not None:
             try:
@@ -319,6 +329,14 @@ class Session:
     def _interrupt_speech(self) -> None:
         if self.speech is not None:
             self.speech.interrupt()
+
+    def _interrupt_reading(self):
+        """Invalidate reading only; an unrelated newly queued safety prompt
+        must not be lost when the active tab changes."""
+        if self.speech is not None and hasattr(self.speech,"cancel_categories"):
+            self.speech.cancel_categories("reader")
+        else:
+            self._interrupt_speech()
 
     @staticmethod
     def screen_scope():
@@ -356,6 +374,8 @@ class Session:
     def start_reading(self, text: str, title: str = "", intro: bool = True, scope=None, content_probe=None) -> None:
         self._invalidate_screen_reading()
         self.reader.clear()
+        if self.speech is not None and hasattr(self.speech,"cancel_categories"):
+            self.speech.cancel_categories("ambient","progress","reader")
         self._reading_scope = scope
         self._reading_attention = None
         from relay.reading.attention import content_revision
@@ -379,17 +399,30 @@ class Session:
         if previous is not None:
             previous.set()
         self._reading_watch_stop=stop
+        def still_current():
+            return not stop.is_set() and self._reading_watch_stop is stop and self._reading_scope==scope
+        def foreground_watch():
+            # Cheap foreground guard independent of potentially slow UIA provider
+            # calls. Never wait behind a COM observation to silence a stale tab.
+            while not stop.wait(.12):
+                if not still_current():
+                    return
+                if self.screen_scope()!=scope:
+                    if still_current():
+                        self._invalidate_screen_reading()
+                    return
+        threading.Thread(target=foreground_watch,daemon=True,name="reading-foreground").start()
         def watch():
             from relay.reading.attention import identity,changed,content_revision
-            next_content=time.monotonic()+1.8
+            next_content=time.monotonic()+.9
             missing=0
-            while not stop.wait(.65):
+            while not stop.wait(.35):
                 if self._reading_scope!=scope or self._reading_watch_stop is not stop:
                     break
                 if self.screen_scope()!=scope:
                     self._invalidate_screen_reading()
                     break
-                snap=self.worker.observe_fresh(1.2)
+                snap=self.worker.observe_fresh(.7)
                 if stop.is_set() or self._reading_watch_stop is not stop:
                     break
                 current=identity(snap)
@@ -399,8 +432,8 @@ class Session:
                 if current and not self._reading_attention:
                     self._reading_attention=current
                 if content_probe and time.monotonic()>=next_content:
-                    next_content=time.monotonic()+1.8
-                    result,ok=self.worker.run(content_probe,timeout=1.5)
+                    next_content=time.monotonic()+.9
+                    result,ok=self.worker.run(content_probe,timeout=.9)
                     if stop.is_set() or self._reading_watch_stop is not stop:
                         break
                     # Read the same active-document source used to load the
@@ -458,7 +491,7 @@ class Session:
     _BLANK = re.compile(r"^\*?\s*(?:untitled|document\s*\d*|new \d+|new tab|word|notepad)\b", re.I)
 
     def _fresh_document(self) -> bool:
-        """'open Notepad and type .': Notepad (and Word) reopen your previous documents,
+        """'open Notepad and type …': Notepad (and Word) reopen your previous documents,
         so what's in front may be someone's unsaved work. Type into a NEW blank page.
         Returns False if no blank page could be made (then nothing is typed)."""
         from relay.planner.planner import Step
@@ -532,6 +565,8 @@ class Session:
         self._chain_ready = False
         uncertain_count = 0
         self._in_steps = True
+        old_batch=getattr(self.runner,"batch_mode",False)
+        self.runner.batch_mode=True
         try:
             for k, step in enumerate(steps, 1):
                 if self.emergency.is_engaged or self.cancel.is_set():
@@ -590,6 +625,7 @@ class Session:
                              f"Finished the {n} requested steps; {uncertain_count} had results I could not fully verify.", _REQ)
         finally:
             self._in_steps = False
+            self.runner.batch_mode=old_batch
         return results
 
     def set_accessibility_mode(self, enabled: bool):
@@ -786,7 +822,7 @@ class Session:
             else:
                 self.ctx.recent_query = utterance
             self.ctx.recent_activity = intent.kind
-        # the command TYPE only - never the words, which may be private (dictation, notes)
+        # the command TYPE only — never the words, which may be private (dictation, notes)
         log.info(
             "command: %s (%d words)%s",
             intent.kind,
@@ -1041,7 +1077,7 @@ class Session:
         if decision.confirmation is ConfirmationStrength.KEYBOARD:
             self.say(
                 "This one is especially sensitive. Please confirm with your keyboard "
-                "or Windows sign-in - I won't do it by voice alone.",
+                "or Windows sign-in — I won't do it by voice alone.",
                 _CONF,
             )
             return  # not voice-confirmable
@@ -1055,7 +1091,7 @@ class Session:
     @staticmethod
     def _says_phrase(utterance: str, phrase: str) -> bool:
         """Every word of the phrase must be spoken (word stems allowed, so the way
-        people actually answer - 'I confirm sending' - matches 'confirm send'). A casual
+        people actually answer — 'I confirm sending' — matches 'confirm send'). A casual
         'yeah', or 'send' alone, never matches."""
         tokens = re.findall(r"[a-z]+", normalize(utterance))
         if any(t in {"not", "no", "never", "cancel", "don't", "dont", "abort"} for t in tokens) or "don't" in utterance.lower():
@@ -1187,7 +1223,7 @@ class Session:
                 if not s.get("app"):
                     self.narration_mode = s["mode"]
                     self.runner.mode = s["mode"]
-                self.say(f"Got it - I'll use {s['mode']} narration{where}.")
+                self.say(f"Got it — I'll use {s['mode']} narration{where}.")
             else:
                 fact = s.get("fact", "")
                 ok = self.store.set_pref(f"note:{fact[:40]}", fact)
@@ -1197,7 +1233,7 @@ class Session:
                 self.say(
                     "I've noted that."
                     if ok
-                    else "I won't store that - it looks sensitive, so I'm keeping it out."
+                    else "I won't store that — it looks sensitive, so I'm keeping it out."
                 )
         elif k == Kind.WHAT_REMEMBER:
             summary = self.store.remember_summary()
@@ -1209,7 +1245,7 @@ class Session:
             if self._last_pref:
                 why = self.store.why(self._last_pref[1], self._last_pref[0])
                 self.say(
-                    f"I remember that because you told me - provenance: {why}."
+                    f"I remember that because you told me — provenance: {why}."
                     if why
                     else "I'm not sure which memory you mean."
                 )
@@ -1617,6 +1653,7 @@ class Session:
             self._offer = None
             self._capture = None
             self.reader.stop()
+            self._interrupt_speech()
             self.say("Cancelling.", _CONF)
         elif command == Command.STOP_TALKING:
             self.stop_speaking()
@@ -1628,6 +1665,7 @@ class Session:
             self._chain_pause_requested = True
             self.cancel.set()
             was = self.reader.stop()
+            self._interrupt_speech()
             self.say(
                 "Paused. Say continue when you're ready."
                 if not was

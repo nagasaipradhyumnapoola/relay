@@ -414,7 +414,7 @@ class DesktopAgent:
                 pass
         windows=[]
         cursor=getattr(self.task,"cursor",0)
-        if not exact or (cursor<len(self.task.exact_steps) and self.task.exact_steps[cursor].action in ("switch","switch_editor")):
+        if not exact or (cursor<len(self.task.exact_steps) and self.task.exact_steps[cursor].action in ("switch","switch_editor","switch_title")):
             try:
                 from relay.system.windows import list_windows
                 windows = [w for w in list_windows() if not _UNSAFE_APP.search(w.app+" "+w.title)
@@ -509,9 +509,11 @@ class DesktopAgent:
         if not getattr(self.s, "accessibility_mode", True):
             return
         lines = diff(before, after, context=self.s.ctx, activity=activity)
-        for line in lines[:3]:
-            if not looks_sensitive(line):
-                self._say(line, pol.Priority.TASK)
+        if getattr(getattr(self.s,"runner",None),"screen_reader",False) is True:
+            lines=[x for x in lines if x.startswith("A dialog opened")]
+        message=" ".join(line for line in lines[:2] if not looks_sensitive(line))
+        if message:
+            self._say(message,pol.Priority.TASK)
 
     def _safe_native(self, command, label):
         """Delegate a narrow, already-gated local skill, not arbitrary model commands."""
@@ -723,7 +725,7 @@ class DesktopAgent:
             if (not before or _scope(before)!=_scope(frame.snapshot) or before.dialogs or _protected(before.focus)
                     or before.foreground_app.casefold()!="notepad.exe" or self.s.cancel.is_set()
                     or not re.search(r"\bsave\b",self.task.goal,re.I) or name.casefold() not in self.task.goal.casefold()
-                    or not re.match(r"^\*?\s*"+re.escape(name)+r"(?:\s*[--]|$)",title,re.I)):
+                    or not re.match(r"^\*?\s*"+re.escape(name)+r"(?:\s*[-—]|$)",title,re.I)):
                 return Receipt(op,"waiting","Saving requires the exact user-named current Notepad file.")
             out=self.s.executor.hotkey("ctrl","s")
             return self._after(before,op,out,lambda snap: bool(snap.foreground_hwnd==before.foreground_hwnd and
@@ -785,7 +787,7 @@ class DesktopAgent:
             # Accessible mode keeps pre-action spoken announcements. In normal
             # mode do not serialize actions behind unnecessary narration.
             if getattr(self.s,"accessibility_mode",True):
-                self.s.runner.say(("Clicking " + _safe_text(old.name)) if op=="click" else "Entering text in the focused field.", pol.Priority.TASK, wait=True)
+                self.s.runner.say(("Clicking " + _safe_text(old.name)) if op=="click" else "Entering text in the focused field.", pol.Priority.TASK, category="progress")
             if self.s.cancel.is_set():
                 return Receipt(op,"cancelled","Stopped before action.")
             el, before = self._fresh_target(frame, a["target"])
@@ -809,7 +811,7 @@ class DesktopAgent:
             return self._after(before, op, outcome, expected=typed)
         if op in ("key","scroll"):
             if getattr(self.s,"accessibility_mode",True):
-                self.s.runner.say("Navigating the current window.", pol.Priority.TASK, wait=True)
+                self.s.runner.say("Navigating the current window.", pol.Priority.TASK, category="progress")
             before = self._observe()
             if (self.s.cancel.is_set() or not before or before.observation_version <= frame.snapshot.observation_version
                     or _scope(before) != _scope(frame.snapshot) or _unsafe_app(before) or _protected(before.focus) or before.dialogs):
@@ -841,6 +843,8 @@ class DesktopAgent:
         repeated = 0
         consecutive_waits = 0
         self.s._in_steps = True
+        old_batch=getattr(self.s.runner,"batch_mode",False)
+        self.s.runner.batch_mode=True
         try:
             while len(t.receipts) < MAX_STEPS and self.clock() < end:
                 if t.state == "cancelled" or self.s.emergency.is_engaged:
@@ -975,6 +979,7 @@ class DesktopAgent:
                 self._state("paused","The task reached its safety time or action limit.")
         finally:
             self.s._in_steps = False
+            self.s.runner.batch_mode=old_batch
         if t.reason:
             self._say(t.reason)
         return []

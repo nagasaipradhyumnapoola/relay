@@ -147,6 +147,8 @@ class TransparentRunner:
         # them again would talk over it (RELAY still reports everything else)
         self.screen_reader = False
         self.screen_narration = True
+        self.batch_mode = False
+        self.acting = False
 
     def say(
         self,
@@ -154,6 +156,8 @@ class TransparentRunner:
         priority: int = pol.Priority.TASK,
         wait: bool = False,
         timeout: float = 10.0,
+        category: str | None = None,
+        valid=None,
     ) -> None:
         if not text or not pol.should_speak(priority, self.mode):
             return
@@ -174,7 +178,16 @@ class TransparentRunner:
                 except (ValueError, TypeError):
                     pass
                 if sig and "on_done" in sig.parameters:
-                    self._speak(text, on_done=_on_done)
+                    kwargs={"on_done":_on_done}
+                    if "category" in sig.parameters:
+                        kwargs["category"]=category or {
+                            pol.Priority.CRITICAL:"critical",pol.Priority.CONFIRMATION:"confirmation",
+                            pol.Priority.FOCUS:"ambient",pol.Priority.BACKGROUND:"ambient",
+                            pol.Priority.REQUESTED:"requested",
+                        }.get(priority,"progress" if self.batch_mode else "task")
+                    if "valid" in sig.parameters and valid is not None:
+                        kwargs["valid"]=valid
+                    self._speak(text, **kwargs)
                 else:
                     self._speak(text)
                     if done_evt is not None:
@@ -207,6 +220,17 @@ class TransparentRunner:
             self.bus.emit("task.state", to=state)
 
     def run(self, steps, cancel=None) -> list[StepResult]:
+        previous=self.acting
+        prev_cancel=getattr(self,"_active_cancel",None)
+        self.acting=True
+        self._active_cancel=cancel
+        try:
+            return self._run_steps(steps,cancel)
+        finally:
+            self.acting=previous
+            self._active_cancel=prev_cancel
+
+    def _run_steps(self, steps, cancel=None) -> list[StepResult]:
         results: list[StepResult] = []
         n = len(steps)
         if steps:
@@ -237,21 +261,24 @@ class TransparentRunner:
             return self._answer(step)
 
         # Old narration may belong to a closed browser tab. Use the live pre-action baseline.
-        prev = self.worker.observe(3.0)
+        prev = getattr(self.worker,"observe_fresh",self.worker.observe)(2.0)
         announce = step.payload.get("announce", f"I'm going to {step.description}.")
         if announce:
-            self.say(announce, wait=True)  # announce before acting (wait)
+            # The user already authorized routine input. Do not stall actual
+            # actions behind an entire speech sentence. Risky actions still
+            # require the permission/confirmation gate.
+            self.say(announce, category="progress")
         if self._stopped(cancel):
             return StepResult(step.description, "cancelled", "stopped before input")
         outcome, detail = self._act(step)
         if outcome == "AWAIT":  # needs spoken confirmation first
             return StepResult(step.description, "awaiting_confirmation", detail)
-        new = self.worker.observe(3.0)
+        new = getattr(self.worker,"observe_fresh",self.worker.observe)(2.0)
         # system settings (volume, media keys) don't change the screen: anything that
         # moved meanwhile is unrelated background, not a result of this action
         deltas = [] if step.payload.get("no_delta") else delta_mod.diff(prev, new, context=self.ctx, activity=step.description)
         if self.screen_reader:
-            deltas = [d for d in deltas if not d.startswith("Focus is now on")]
+            deltas = [d for d in deltas if d.startswith("A dialog opened")]
         self.ctx.last_narrated = new
         result = self._narrate_outcome(step, outcome, detail, deltas)
         # surface an UNEXPECTED dialog and offer to help (a save step expects one)
@@ -300,9 +327,8 @@ class TransparentRunner:
         else:
             self.say(f"That didn't work: {_human(outcome.detail)}.", pol.Priority.CRITICAL)
             state = "failed"
-        if self.screen_narration:
-            for d in deltas[:3]:  # bounded, never automatically read the entire page
-                self.say(d)
+        if self.screen_narration and deltas:
+            self.say(" ".join(deltas[:2]),category="progress")
         return StepResult(desc, state, outcome.detail if outcome else detail, deltas)
 
     # --- actions ---
@@ -515,7 +541,7 @@ class TransparentRunner:
 
     def _act_activate(self, step):
         p = step.payload
-        snap = self.worker.observe(3.0)
+        snap = getattr(self.worker,"observe_fresh",self.worker.observe)(2.0)
         el, err = resolve_reference(
             self.ctx, snap, target=p.get("target"), ordinal=p.get("ordinal"), role=p.get("role")
         )
@@ -552,21 +578,33 @@ class TransparentRunner:
             self.say(f"That's the {role} {el.name}.", pol.Priority.FOCUS)
         return self._invoke_verify(el, snap), ""
 
-    def _invoke_verify(self, el, prev_snap):
+    def _invoke_verify(self, el, prev_snap, confirmed=False):
+        # No input to a different window after a slow spoken decision or a new
+        # foreground event. The executor also rechecks the native target.
+        observe=getattr(self.worker,"observe_fresh",self.worker.observe)
+        fresh=observe(1.2)
+        if not fresh or not prev_snap or (fresh.foreground_hwnd,fresh.foreground_app,fresh.foreground_title)!=(prev_snap.foreground_hwnd,prev_snap.foreground_app,prev_snap.foreground_title):
+            return None
+        if self._stopped(getattr(self,"_active_cancel",None)):
+            return None
+        if confirmed:
+            self.ex.grant_next_confirmation()
         o = self.ex.invoke_element(el)
-        time.sleep(0.6)
-        after = self.worker.observe(3.0)
-        changed = bool(delta_mod.diff(prev_snap, after)) or (
-            after is not None
-            and prev_snap is not None
-            and after.fingerprint() != prev_snap.fingerprint()
-        )
+        if o.state!=ExecState.EXECUTED:
+            return o
+        deadline=time.monotonic()+1.5
+        changed=False
+        while time.monotonic()<deadline and not self._stopped(getattr(self,"_active_cancel",None)):
+            after=observe(.6)
+            changed=bool(after and after.fingerprint()!=fresh.fingerprint())
+            if changed:
+                break
+            time.sleep(.08)
         return self.vf.verify(o, changed, "it responded" if changed else "nothing seemed to change")
 
     def _confirmed_activate(self, desc, el, prev_snap) -> StepResult:
         """Run an activation the user has just confirmed by phrase, and narrate it."""
-        self.ex.grant_next_confirmation()
-        outcome = self._invoke_verify(el, prev_snap)
+        outcome = self._invoke_verify(el, prev_snap, confirmed=True)
         new = self.worker.observe(3.0)
         deltas = delta_mod.diff(self.ctx.last_narrated, new, context=self.ctx, activity=desc)
         self.ctx.last_narrated = new

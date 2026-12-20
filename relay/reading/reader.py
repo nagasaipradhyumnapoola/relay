@@ -16,7 +16,7 @@ import re
 import threading
 from typing import Callable
 
-MAX_PART = 420  # characters per spoken part
+MAX_PART = 220  # short synthesis units reduce time to audible first words
 MIN_PART = 60  # merge tiny lines (menus, labels) into readable parts
 
 
@@ -75,6 +75,7 @@ class Reader:
         say: Callable[[str], None],
         interrupt: Callable[[], None] | None = None,
         on_event: Callable[[str, dict], None] | None = None,
+        prefetch: int = 1,
     ) -> None:
         """``speak_part(text, on_done)`` queues one part and calls on_done(completed)
         when it finishes; ``say`` is for RELAY's own short announcements."""
@@ -88,6 +89,9 @@ class Reader:
         self.reading = False  # say-all in progress
         self._gen = 0
         self._lock = threading.RLock()
+        self._prefetch=max(1,min(2,int(prefetch)))
+        self._queued=set()
+        self._completed={}
 
     @property
     def has_content(self) -> bool:
@@ -100,6 +104,8 @@ class Reader:
             self.title = title
             self.pos = 0
             self.reading = False
+            self._queued.clear()
+            self._completed.clear()
         return len(self.parts)
 
     # ---- say-all ----
@@ -113,6 +119,8 @@ class Reader:
             if from_pos is not None:
                 self.pos = max(0, min(from_pos, len(self.parts) - 1))
             self.reading = True
+            self._queued.clear()
+            self._completed.clear()
         if intro:
             n = len(self.parts)
             where = f"{self.title}. " if self.title else ""
@@ -131,27 +139,39 @@ class Reader:
                 done = True
             else:
                 done = False
-                text = self.parts[self.pos]
-                idx = self.pos
+                pending=[]
+                for idx in range(self.pos,min(len(self.parts),self.pos+self._prefetch)):
+                    if idx not in self._queued:
+                        self._queued.add(idx)
+                        pending.append((idx,self.parts[idx]))
         if done:
             if len(self.parts) > 1:
                 self._say("End of the text.")
             self._on_event("reading.end", {})
             return
         with self._lock:
-            if gen != self._gen or not self.reading:
-                return
-            self._on_event("reading.part", {"index": idx + 1, "of": len(self.parts)})
-            self._speak_part(text, lambda completed, g=gen, i=idx: self._after(g, i, completed))
+            for idx,text in pending:
+                if gen != self._gen or not self.reading:
+                    return
+                if idx==self.pos:
+                    self._on_event("reading.part", {"index": idx + 1, "of": len(self.parts)})
+                self._speak_part(text, lambda completed, g=gen, i=idx: self._after(g, i, completed))
 
     def _after(self, gen: int, idx: int, completed: bool) -> None:
         with self._lock:
             if gen != self._gen or not self.reading:
                 return
-            if not completed:  # interrupted: keep the position for "continue"
-                self.reading = False
-                return
-            self.pos = idx + 1
+            # A pre-synthesized next part can be dropped before the current
+            # player's callback arrives. Advance only contiguous completed parts.
+            self._completed[idx]=completed
+            while self.pos in self._completed:
+                if not self._completed.pop(self.pos):
+                    self.reading=False
+                    return
+                self._queued.discard(self.pos)
+                self.pos+=1
+            if self.pos in self._queued and self.pos<len(self.parts):
+                self._on_event("reading.part",{"index":self.pos+1,"of":len(self.parts)})
         self._speak_current(gen)
 
     # ---- controls ----
@@ -171,6 +191,8 @@ class Reader:
             self._gen += 1
             had_content = bool(self.parts) or self.reading
             self.parts, self.title, self.pos, self.reading = [], "", 0, False
+            self._queued.clear()
+            self._completed.clear()
         if had_content:
             self._interrupt()
 

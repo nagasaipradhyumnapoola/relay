@@ -57,3 +57,32 @@ The release is a functional step toward frontier agents, not complete Skydive-eq
 - The packaged `--planner-benchmark REPORT_JSON` runs the actual offline model against synthetic two-step semantic tasks, exact window disambiguation and generated screenshot coordinate grounding. The independent oracle checks actions/coordinates rather than model summaries. The report includes elapsed and first-token times and observation byte sizes. It does not measure actual Windows input, OSWorld scores, human accessibility usability or Skydive parity.
 - The separate live Windows acceptance suite now attempts browser tasks even if Notepad is unavailable. No interactive desktop means skipped/unavailable, not a pass. Local Qwen3-VL 2B CPU inference is still not a native real-time streaming speech/vision model. A broader independently operated interactive evaluation and more capable models are required to make a frontier-equivalence claim.
 
+
+
+## Relay v0.8 eyes-free responsiveness
+
+The app now uses one prioritized PCM scheduler: microphone turns suppress background
+narration, user-directed reading prefetches at most two paragraphs, focus announcements
+are replaceable and expire, and safety prompts preempt stale output. Explicit stop
+cancels the active stream and all prefetched reading without advancing the cursor.
+An independent foreground watcher invalidates old reading even during UIA delays.
+Routine authorized actions no longer wait for speech playback.
+
+Run `relay-cli.exe --accessibility-benchmark ACCESSIBILITY_RESULTS.json` to measure
+bundled real TTS/STT with a timed PCM sink. Set `RELAY_BENCHMARK_DISPOSABLE=1` **only**
+on an isolated Windows desktop to also test real Edge navigation from synthetic
+spoken commands, independent local-server action evidence, and same-title revision
+invalidation. The live targets are useful first reading speech under 5 s, spoken
+command to actual click under 3 s, and old-content invalidation under 2.5 s.
+Inspect the published report; a skipped task is not a pass. No model-only
+benchmark substitutes for real actions.
+
+Local offline model run: 5/5 attempted checks passed (400 ms speech recognition
+after utterance, 353 ms first paragraph audio, 0.2 ms largest paragraph handoff,
+0.1 ms simulated sink cancellation, no stale parts and one simultaneous player).
+This is not speaker/microphone hardware latency, real-user testing, or proof of
+parity with Skydive. Headphones support hands-free interruption; speakers use
+half-duplex listening and the push-to-talk/emergency-stop hotkeys to avoid self-echo.
+External screen readers are separate audio processes; Relay suppresses its
+unsolicited focus narration when one is detected, but cannot guarantee external
+audio never overlaps. A blind-user trial with real hardware is still required.
