@@ -251,7 +251,7 @@ class Session:
                     # Compare against the active reading, not a previous event
                     # that might have been delivered just after a new read.
                     with self.reader._lock:
-                        if self._reading_attention and changed(self._reading_attention,identity(snap)):
+                        if self._reading_attention_changed(identity(snap)):
                             self._invalidate_screen_reading(self._reading_watch_stop)
                     self.ctx.last_narrated = snap
                     self.ctx.references.clear()
@@ -370,15 +370,30 @@ class Session:
                     self.last_activity = ""
                 self.runner.last_said = ""
 
+    def _reading_attention_changed(self,current):
+        expected=getattr(self,"_reading_attention",None)
+        if not expected or not current:
+            return False
+        if expected.scope!=current.scope:
+            return True
+        if expected.tabs and current.tabs and expected.tabs!=current.tabs:
+            return True
+        # UIA may replace the focus proxy for the very same document. When
+        # full content is available, let the content probe validate identity.
+        if getattr(self,"_reading_revision",None) is not None:
+            return False
+        from relay.reading.attention import changed
+        return changed(expected,current)
+
     def _reading_current(self):
         with self.reader._lock:
             watch=getattr(self,"_reading_watch_stop",None)
             if self._reading_scope is not None and self.screen_scope() != self._reading_scope:
                 self._invalidate_screen_reading(watch)
                 return False
-            from relay.reading.attention import identity,changed
+            from relay.reading.attention import identity
             expected=getattr(self,"_reading_attention",None)
-            if expected and changed(expected,identity(getattr(self.worker,"live",None))):
+            if expected and self._reading_attention_changed(identity(getattr(self.worker,"live",None))):
                 self._invalidate_screen_reading(watch)
                 return False
             return True
@@ -439,12 +454,12 @@ class Session:
                 if stop.is_set() or self._reading_watch_stop is not stop:
                     break
                 current=identity(snap)
-                if current and (changed(self._reading_attention,current) or snap.dialogs):
+                if current and (self._reading_attention_changed(current) or snap.dialogs):
                     self._invalidate_screen_reading(stop)
                     break
                 if current and not self._reading_attention:
                     self._reading_attention=current
-                if content_probe and time.monotonic()>=next_content:
+                if content_probe and (time.monotonic()>=next_content or changed(self._reading_attention,current)):
                     next_content=time.monotonic()+.9
                     result,ok=self.worker.run(content_probe,timeout=.9)
                     if stop.is_set() or self._reading_watch_stop is not stop:
@@ -457,6 +472,9 @@ class Session:
                         if content_revision(result)!=self._reading_revision:
                             self._invalidate_screen_reading(stop)
                             break
+                        with self.reader._lock:
+                            if still_current() and current:
+                                self._reading_attention=current
                     else:
                         missing+=1
                         if missing>=2:

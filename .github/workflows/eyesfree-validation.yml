@@ -30,7 +30,7 @@ jobs:
         run: |
           $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-test-data"
           $env:RELAY_OFFLINE = "1"
-          python -m pytest tests/test_accessibility08.py tests/test_daily.py tests/test_frontier07.py tests/test_frontier06.py tests/test_zero_setup.py -m "not integration" -o addopts="" -q
+          python -m pytest tests/test_accessibility08.py tests/test_daily.py tests/test_frontier07.py tests/test_frontier06.py tests/test_zero_setup.py tests/test_audio.py tests/test_headphones.py tests/test_llm.py -m "not integration" -o addopts="" -q
           if ($LASTEXITCODE -ne 0) { throw "Regression failed" }
       - name: Download actual speech models
         run: python -m relay --setup-models

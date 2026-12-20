@@ -477,7 +477,11 @@ class VoiceLoop:
                     self.rearm()
                     return
                 prompted = gated = True  # addressed to RELAY: use the online one
-            text = self.stt.transcribe(audio)
+            # Explicitly addressed speech should not inherit a wake-word bias.
+            decode=self.stt.transcribe
+            if prompted and callable(getattr(type(self.stt),"transcribe_command",None)):
+                decode=self.stt.transcribe_command
+            text=decode(audio)
         except Exception as e:  # a bad decode must not kill the loop
             if epoch!=self._utterance_epoch:
                 return

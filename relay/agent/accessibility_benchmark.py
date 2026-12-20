@@ -88,8 +88,9 @@ let changed=false;setInterval(async()=>{if(!changed&&(await(await fetch('/revisi
             if self.path=="/revision":
                 body=b"1" if revision.is_set() else b"0"
                 mime="text/plain"
-            elif self.path=="/":
-                body=page.encode();mime="text/html; charset=utf-8"
+            elif self.path in ("/","/revision-fixture"):
+                html=page.replace("Relay eyes free acceptance","Relay revision acceptance") if self.path=="/revision-fixture" else page
+                body=html.encode();mime="text/html; charset=utf-8"
             else:
                 self.send_error(404);return
             self.send_response(200);self.send_header("Content-Type",mime)
@@ -114,7 +115,7 @@ def run(report_path):
     report={"benchmark":"Relay eyes-free accessibility acceptance v1",
             "scope":"Actual bundled TTS/STT and timed PCM sink; real GUI only on disposable Windows. No hardware microphone/speaker or blind-user study.",
             "tasks":[],"status":"completed"}
-    oracle=AudioOracle();q=None;session=None;dispatcher=None;server=None;browser=None
+    oracle=AudioOracle();q=None;session=None;dispatcher=None;server=None;browser=None;revision_browser=None
     def task(name,passed,**extra):
         report["tasks"].append({"name":name,"status":"passed" if passed else "failed",**extra})
     def skipped(name,reason):
@@ -207,9 +208,11 @@ def run(report_path):
             heard=[];bus.subscribe("voice.heard",lambda e:heard.append(e.data.get("text","")))
             q.interrupt()
             def command(text):
-                audio,sr=command_voice.synth_to_array(text)
+                # A fixed utterance isolates application handoff from random
+                # changes in the synthetic input voice. Click is independent.
+                audio,rate=(warm,sr) if text=="Read the page." else command_voice.synth_to_array(text)
                 at=time.perf_counter()
-                voice.on_utterance(pcm16(audio,sr),True)
+                voice.on_utterance(pcm16(audio,rate),True)
                 return at
             first=command("Read the page.")
             a=wait_for(lambda:[e for e in oracle.started("reader",first) if "lighthouse" in e[2].lower()],18)
@@ -229,12 +232,17 @@ def run(report_path):
                 voice_to_actual_click_ms=round((hits[0][1]-click)*1000,1) if hits else None,
                 new_read_audio_ms=round((b[0][3]-read2)*1000,1) if b else None,
                 commands_recognized=len(heard),recognized_commands=heard[:],
+                initial_output=[{"category":e[1],"text":e[2]} for e in oracle.started(after=first) if e[3]<click],
                 recent_output=[{"category":e[1],"text":e[2]} for e in oracle.started(after=click)],pointer_events=[h[0] for h in hits],max_simultaneous_players=oracle.peak)
             # Reload the original article, read it, then mutate at the same title
             # without any Relay command. Stale cursor and audio must stop.
             session.stop_speaking();q.wait_idle(3)
-            session.executor.hotkey("ctrl","r")
-            time.sleep(.8)
+            revision_browser=subprocess.Popen([str(edge),f"--user-data-dir={Path(folder)/'revision-edge'}","--no-first-run",
+                 "--disable-sync","--disable-background-networking",f"--app=http://127.0.0.1:{server.server_port}/revision-fixture"])
+            revision_window=_wait_window("Relay revision acceptance")
+            if not revision_window:
+                skipped("live_same_title_revision","Independent revision fixture not observable")
+                return 0
             old=command("Read the page.")
             old_started=wait_for(lambda:[e for e in oracle.started("reader",old) if "lighthouse" in e[2].lower()],18)
             changed_at=time.perf_counter();revision.set()
@@ -270,9 +278,16 @@ def run(report_path):
         if server:
             try:server.shutdown();server.server_close()
             except Exception:pass
-        if browser and browser.poll() is None:
-            try:browser.terminate()
-            except Exception:pass
+        for proc in (revision_browser,browser):
+            if proc and proc.poll() is None:
+                try:
+                    import psutil
+                    parent=psutil.Process(proc.pid)
+                    for child in parent.children(recursive=True):child.terminate()
+                    parent.terminate()
+                except Exception:
+                    try:proc.terminate()
+                    except Exception:pass
         report["passed"]=sum(x["status"]=="passed" for x in report["tasks"])
         report["attempted"]=sum(x["status"] in ("passed","failed") for x in report["tasks"])
         if not report["attempted"]:report["status"]="unavailable"

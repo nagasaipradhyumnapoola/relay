@@ -65,7 +65,15 @@ class WhisperSTT:
         return self._model
 
     def transcribe(self, audio: np.ndarray, language: str = "en") -> str:
-        """Transcribe float32 mono 16 kHz audio to text (may be empty)."""
+        """Wake-aware speech: bias only toward the wake word, never a command."""
+        return self._transcribe(audio, language, self.prompt, 1)
+
+    def transcribe_command(self, audio: np.ndarray, language: str = "en") -> str:
+        """Explicitly addressed speech needs no wake-word bias. A narrow beam
+        improves short-command recognition without requiring an online model."""
+        return self._transcribe(audio, language, None, 2)
+
+    def _transcribe(self, audio, language, prompt, beam_size):
         if audio is None or len(audio) == 0:
             return ""
         audio = np.asarray(audio, dtype=np.float32)
@@ -73,9 +81,9 @@ class WhisperSTT:
         segments, _ = model.transcribe(
             audio,
             language=language,
-            beam_size=1,
+            beam_size=beam_size,
             condition_on_previous_text=False,
-            initial_prompt=self.prompt,
+            initial_prompt=prompt,
         )
         return " ".join(s.text for s in segments).strip()
 
