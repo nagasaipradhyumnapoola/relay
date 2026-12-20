@@ -206,6 +206,9 @@ def run(report_path):
             voice=VoiceLoop(dispatcher.submit,stt=stt,speech=q,bus=bus,threaded=False,interrupt=session.stop_speaking)
             voice.headphones=True
             heard=[];bus.subscribe("voice.heard",lambda e:heard.append(e.data.get("text","")))
+            reading_events=[]
+            for event_name in ("reading.start","reading.part","reading.end","reading.invalidate"):
+                bus.subscribe(event_name,lambda e:reading_events.append({"type":e.type,"data":e.data,"at":time.perf_counter()}))
             q.interrupt()
             def command(text):
                 # A fixed utterance isolates application handoff from random
@@ -233,6 +236,7 @@ def run(report_path):
                 new_read_audio_ms=round((b[0][3]-read2)*1000,1) if b else None,
                 commands_recognized=len(heard),recognized_commands=heard[:],
                 initial_output=[{"category":e[1],"text":e[2]} for e in oracle.started(after=first) if e[3]<click],
+                reading_events=[e for e in reading_events if e["at"]>=first],
                 recent_output=[{"category":e[1],"text":e[2]} for e in oracle.started(after=click)],pointer_events=[h[0] for h in hits],max_simultaneous_players=oracle.peak)
             # Reload the original article, read it, then mutate at the same title
             # without any Relay command. Stale cursor and audio must stop.
@@ -253,7 +257,7 @@ def run(report_path):
             task("live_same_title_revision",bool(old_started and cleared and not session.reader.resume() and not stale_after and invalidated-changed_at<2.5),
                  invalidation_ms=round((invalidated-changed_at)*1000,1) if cleared else None,
                  old_parts_started_after_grace=len(stale_after),
-                 old_read_started=bool(old_started),recent_output=[{"category":e[1],"text":e[2]} for e in oracle.started(after=old)])
+                 old_read_started=bool(old_started),reading_events=[e for e in reading_events if e["at"]>=old],recent_output=[{"category":e[1],"text":e[2]} for e in oracle.started(after=old)])
             if dispatcher:dispatcher.stop();dispatcher=None
             if session:session.close();session=None
             if browser and browser.poll() is None:

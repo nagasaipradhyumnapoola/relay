@@ -252,7 +252,7 @@ class Session:
                     # that might have been delivered just after a new read.
                     with self.reader._lock:
                         if self._reading_attention_changed(identity(snap)):
-                            self._invalidate_screen_reading(self._reading_watch_stop)
+                            self._invalidate_screen_reading(self._reading_watch_stop,"perception_changed")
                     self.ctx.last_narrated = snap
                     self.ctx.references.clear()
                     self.ctx.last_ref_key = None
@@ -351,13 +351,15 @@ class Session:
         except Exception:
             return None
 
-    def _invalidate_screen_reading(self, expected_watch=None):
+    def _invalidate_screen_reading(self, expected_watch=None, reason='replaced'):
         # The reader lock is also held by its callbacks; use one lock order.
         # An old watcher must never clear newly loaded content in the same tab.
         with self.reader._lock:
             if expected_watch is not None and self._reading_watch_stop is not expected_watch:
                 return
             if getattr(self,"_reading_scope",None) is not None:
+                if getattr(self,"bus",None) is not None:
+                    self.bus.emit("reading.invalidate", reason=reason)
                 self._reading_scope = None
                 self._reading_attention = None
                 self._reading_revision = None
@@ -389,7 +391,7 @@ class Session:
         with self.reader._lock:
             watch=getattr(self,"_reading_watch_stop",None)
             if self._reading_scope is not None and self.screen_scope() != self._reading_scope:
-                self._invalidate_screen_reading(watch)
+                self._invalidate_screen_reading(watch,"scope_or_attention_changed")
                 return False
             from relay.reading.attention import identity
             expected=getattr(self,"_reading_attention",None)
@@ -437,7 +439,7 @@ class Session:
                     return
                 if self.screen_scope()!=scope:
                     if still_current():
-                        self._invalidate_screen_reading(stop)
+                        self._invalidate_screen_reading(stop,"foreground_changed")
                     return
         threading.Thread(target=foreground_watch,daemon=True,name="reading-foreground").start()
         def watch():
@@ -448,14 +450,14 @@ class Session:
                 if self._reading_scope!=scope or self._reading_watch_stop is not stop:
                     break
                 if self.screen_scope()!=scope:
-                    self._invalidate_screen_reading(stop)
+                    self._invalidate_screen_reading(stop,"foreground_changed")
                     break
                 snap=self.worker.observe_fresh(.7)
                 if stop.is_set() or self._reading_watch_stop is not stop:
                     break
                 current=identity(snap)
                 if current and (self._reading_attention_changed(current) or snap.dialogs):
-                    self._invalidate_screen_reading(stop)
+                    self._invalidate_screen_reading(stop,"tab_or_dialog_changed")
                     break
                 if current and not self._reading_attention:
                     self._reading_attention=current
@@ -470,7 +472,7 @@ class Session:
                     if ok and isinstance(result,str) and result.strip():
                         missing=0
                         if content_revision(result)!=self._reading_revision:
-                            self._invalidate_screen_reading(stop)
+                            self._invalidate_screen_reading(stop,"document_text_changed")
                             break
                         with self.reader._lock:
                             if still_current() and current:
@@ -478,7 +480,7 @@ class Session:
                     else:
                         missing+=1
                         if missing>=2:
-                            self._invalidate_screen_reading(stop)
+                            self._invalidate_screen_reading(stop,"document_text_missing")
                             break
         threading.Thread(target=watch,daemon=True,name="reading-attention").start()
 

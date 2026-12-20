@@ -1727,6 +1727,19 @@ class Skills:
         if scope != self.s.screen_scope() or changed(initial,current):
             self.say("The active tab changed. Say read the page again.")
             return
+        # A web document can briefly expose only its heading while the
+        # accessibility tree is populating. Try the same active-document
+        # provider twice, bounded, rather than start a misleading partial read.
+        if scope and probe and 0 < len(body.strip()) < 60:
+            for _ in range(2):
+                if self.s.screen_scope()!=scope:
+                    break
+                time.sleep(.15)
+                candidate,ok=self.s.worker.run(probe,timeout=.65)
+                if ok and isinstance(candidate,str) and len(candidate.strip())>len(body.strip()):
+                    body=candidate
+                if len(body.strip())>=60:
+                    break
         if not body:
             probe=None
             self.say(
