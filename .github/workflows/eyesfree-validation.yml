@@ -2,7 +2,7 @@ name: Eyes-free Windows validation
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'validation/revision-isolation']
     paths:
       - '.github/workflows/eyesfree-validation.yml'
       - 'relay/reading/**'
