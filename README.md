@@ -2,11 +2,10 @@
   <img src="frontend/logo.png" alt="Relay" width="420" />
 </p>
 
-<h3 align="center">Windows Voice Operating System & Autonomous Computer Agent</h3>
+<h3 align="center">Voice-first accessibility and computer control for Windows</h3>
 
 <p align="center">
-  A fast, private, offline-first voice operating system and autonomous computer agent built for Windows.<br>
-  Engineered with grounded semantic UI tree perception, real-time delta diff narration, DPAPI confidential secret vault, and verifiable step longevity.
+  Relay helps people use their Windows computer through voice, including blind and visually impaired users. It reads the screen, navigates apps, follows spoken instructions and checks whether actions worked. Its core features run locally, with optional external AI providers.
 </p>
 
 <p align="center">
