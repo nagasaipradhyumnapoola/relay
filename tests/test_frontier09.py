@@ -225,3 +225,46 @@ def test_contextual_click_retry_requires_exact_acoustic_alternative():
     assert nearby_labels(target,["Next article","Next article"])==()
     assert split_steps(original) is None
     assert split_steps("Read the page, next click Settings")==["Read the page","click Settings"]
+
+
+def test_capture_unicode_input_never_uses_clipboard():
+    from relay.executor.input_backend import unicode_inputs,KEYEVENTF_UNICODE,KEYEVENTF_KEYUP
+    text="A\u03a9\U0001f642"
+    events=unicode_inputs(text)
+    units=[int.from_bytes(text.encode("utf-16-le")[i:i+2],"little")
+           for i in range(0,len(text.encode("utf-16-le")),2)]
+    assert len(events)==2*len(units)
+    for i,unit in enumerate(units):
+        assert events[2*i].u.ki.wScan==unit
+        assert events[2*i].u.ki.dwFlags==KEYEVENTF_UNICODE
+        assert events[2*i+1].u.ki.dwFlags==KEYEVENTF_UNICODE|KEYEVENTF_KEYUP
+
+
+@pytest.mark.parametrize("existing",["","Existing draft."])
+def test_native_capture_insertion_preserves_existing_content(monkeypatch,existing):
+    import sys
+    from relay.executor import uia_actions
+    vp=NS(Value=existing,IsReadOnly=False,SetValue=Mock())
+    ctrl=NS(HasKeyboardFocus=True,GetValuePattern=lambda:vp)
+    monkeypatch.setattr(uia_actions,"_walk_find",lambda *args,**kwargs:ctrl)
+    monkeypatch.setitem(sys.modules,"uiautomation",NS(GetFocusedControl=lambda:ctrl))
+    send=Mock()
+    ok,_=uia_actions.insert_capture("Editor","Edit",(0,0,1,1),"Captured text",lambda:True,send)
+    assert ok
+    if existing:
+        vp.SetValue.assert_not_called();send.assert_called_once_with("Captured text")
+    else:
+        vp.SetValue.assert_called_once_with("Captured text");send.assert_not_called()
+
+
+def test_uncertain_native_insertion_is_never_repeated(monkeypatch):
+    import sys
+    from relay.executor import uia_actions
+    vp=NS(Value="",IsReadOnly=False,SetValue=Mock(side_effect=RuntimeError("unknown result")))
+    ctrl=NS(HasKeyboardFocus=True,GetValuePattern=lambda:vp)
+    monkeypatch.setattr(uia_actions,"_walk_find",lambda *args,**kwargs:ctrl)
+    monkeypatch.setitem(sys.modules,"uiautomation",NS(GetFocusedControl=lambda:ctrl))
+    send=Mock()
+    ok,_=uia_actions.insert_capture("Editor","Edit",(0,0,1,1),"Captured text",lambda:True,send)
+    assert not ok
+    send.assert_not_called()

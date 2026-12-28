@@ -130,6 +130,51 @@ def set_toggle(name: str, role: str, bbox, desired: bool, cancel) -> bool:
         return False
 
 
+def insert_capture(name,role,bbox,text,still_current,send_unicode):
+    """Atomic blank-edit ValuePattern; otherwise focused Unicode input.
+    Never replace existing editor content, use shared clipboard, or retry a
+    potentially executed action. Runs on the UIA thread."""
+    ctrl=_walk_find(name,role,bbox,strict=True)
+    if ctrl is None or not still_current():
+        return False,"destination changed"
+    def focused():
+        try:
+            import uiautomation as auto
+            fc=auto.GetFocusedControl()
+            return bool(still_current() and (getattr(ctrl,"HasKeyboardFocus",False) or
+                   (fc is not None and _ua().CompareElements(ctrl.Element,fc.Element))))
+        except Exception:
+            return False
+    if not focused():
+        return False,"destination is not focused"
+    try:
+        vp=ctrl.GetValuePattern()
+    except Exception:
+        vp=None
+    if vp is not None:
+        try:
+            if vp.IsReadOnly:
+                return False,"destination is read-only"
+            empty=vp.Value==""
+        except Exception:
+            return False,"destination value could not be checked"
+        if empty and role=="Edit":
+            if not focused():
+                return False,"destination changed before value insertion"
+            try:
+                vp.SetValue(text)
+                return True,"inserted into confirmed empty native edit"
+            except Exception:
+                return False,"native insertion result uncertain; not repeated"
+    if not focused():
+        return False,"destination changed before keyboard insertion"
+    try:
+        send_unicode(text)
+        return True,"bounded Unicode insertion; no clipboard"
+    except Exception:
+        return False,"keyboard insertion result uncertain; not repeated"
+
+
 def set_value(name: str, role: str, bbox, text: str) -> bool:
     ctrl = _walk_find(name, role, bbox)
     if ctrl is None:

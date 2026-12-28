@@ -203,3 +203,12 @@ search and a bounded same-audio navigation retry with current unique, allowed
 UIA labels as local vocabulary. Only an exact alternate recognition is used;
 no fuzzy target is executed. The compound parser no longer treats “next”
 inside a control name as a standalone command boundary.
+
+The sixth source eyes-free run passed 7/7; 365 Windows release regressions
+passed. The live transfer preflight caught an unverified insertion after a
+successful capture and window switch. A fixed-delay clipboard restore could
+race the receiving editor's paste event. Exact transfer now uses an atomic
+ValuePattern insertion only in a confirmed empty native Edit, otherwise
+foreground- and focus-guarded UTF-16 input without any shared clipboard.
+Existing document content is never replaced and ambiguous effects are never
+retried. Independent destination contents remain the required oracle.

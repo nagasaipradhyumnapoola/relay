@@ -197,6 +197,23 @@ class Executor:
             return bool(done and ok),"exact UIA state request" if done and ok else "state could not be safely revalidated"
         return self._run(action,"agent UIA state "+el.role,do)
 
+    def agent_insert_capture(self,el,text,cancel,expected_hwnd):
+        action=Action(kind="type",target_app=el.window_title,target_label=el.name,
+                      target_role=el.role,text=text,is_password_field=bool(
+                          el.states.get("is_password") or el.states.get("protected")))
+        def perform():
+            from relay.system.windows import foreground
+            def current():
+                w=foreground()
+                return bool(w and not cancel.is_set() and w.hwnd==expected_hwnd
+                            and w.title==el.window_title and not self._input_blocked())
+            send=getattr(self.input,"type_exact_unicode",self.input.type_text)
+            return uia_actions.insert_capture(el.name,el.role,el.bbox,text,current,send)
+        def do():
+            result,ok=self.worker.run(perform,timeout=3.0)
+            return result if ok and isinstance(result,tuple) else (False,"insertion result uncertain; not repeated")
+        return self._run(action,"agent exact local capture insertion",do)
+
     def set_element_text(self, el: UIElement, text: str) -> ActionOutcome:
         is_pwd = bool(el.states.get("is_password") or el.states.get("protected"))
         action = Action(

@@ -25,7 +25,7 @@ class InputBackend(Protocol):
 
 # ---- Win32 SendInput -------------------------------------------------------------
 INPUT_MOUSE, INPUT_KEYBOARD = 0, 1
-KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP = 0x0001, 0x0002
+KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x0001, 0x0002, 0x0004
 MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0002, 0x0004
 
 
@@ -148,6 +148,18 @@ def _key_input(vk: int, up: bool) -> INPUT:
     return INPUT(type=INPUT_KEYBOARD, u=_INPUTUNION(ki=KEYBDINPUT(vk, scan, flags, 0, 0)))
 
 
+def unicode_inputs(text: str) -> list[INPUT]:
+    """UTF-16 code-unit keyboard events, with no shared clipboard dependency."""
+    data=text.encode("utf-16-le")
+    inputs=[]
+    for i in range(0,len(data),2):
+        unit=int.from_bytes(data[i:i+2],"little")
+        for up in (False,True):
+            flags=KEYEVENTF_UNICODE | (KEYEVENTF_KEYUP if up else 0)
+            inputs.append(INPUT(type=INPUT_KEYBOARD,u=_INPUTUNION(ki=KEYBDINPUT(0,unit,flags,0,0))))
+    return inputs
+
+
 def _send(inputs: list[INPUT]) -> None:
     arr = (INPUT * len(inputs))(*inputs)
     sent = ctypes.windll.user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
@@ -176,6 +188,12 @@ class WindowsInputBackend:
                 pyperclip.copy(backup)
             except Exception:
                 pass
+
+    def type_exact_unicode(self, text: str) -> None:
+        # The entire bounded capture enters the input queue in one operation.
+        # Never use Ctrl+V plus timed clipboard restoration for this path.
+        if text:
+            _send(unicode_inputs(text))
 
     def press(self, key: str) -> None:
         vk = vk_for(key)

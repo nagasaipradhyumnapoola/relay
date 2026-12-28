@@ -693,7 +693,7 @@ class DesktopAgent:
             return Receipt("insert_capture","verified","The exact captured content is already present; no duplicate insertion.")
         if self.s.cancel.is_set():
             return Receipt("insert_capture","cancelled","Stopped before insertion.")
-        outcome=self.s.executor.type_text(cap.text)
+        outcome=self.s.executor.agent_insert_capture(el,cap.text,self.s.cancel,before.foreground_hwnd)
         def present(snap):
             if not snap.focus or not _same_editor_revision(before,snap) or _protected(snap.focus) or _signature(snap.focus)!=_signature(el):
                 return False

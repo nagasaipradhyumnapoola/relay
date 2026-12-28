@@ -30,7 +30,7 @@ def snapshot(v,app,title,hwnd,el=None,**kw):
 def session(observations):
     return NS(worker=NS(observe=Mock(side_effect=observations)),uses_local_ai=lambda:True,
         cancel=threading.Event(),emergency=NS(is_engaged=False),say=Mock(),ctx=NS(last_narrated=None),
-        engine=PermissionEngine(),executor=NS(type_text=Mock(return_value=NS(state=ExecState.EXECUTED)),
+        engine=PermissionEngine(),executor=NS(type_text=Mock(return_value=NS(state=ExecState.EXECUTED)),agent_insert_capture=Mock(return_value=NS(state=ExecState.EXECUTED)),
         agent_visual_click=Mock(return_value=NS(state=ExecState.EXECUTED)),window_op=Mock(return_value=NS(state=ExecState.EXECUTED))),
         verifier=NS(verify=Mock()),accessibility_mode=False,_BLANK=Session._BLANK,ask_phrase=Mock())
 
@@ -66,7 +66,7 @@ def test_verified_capture_and_cross_application_insert():
     assert value not in json.dumps(a.task.workspace.public())
     r=a._execute({"action":"insert_capture","target":"c1","slot":"fact"},Frame.build(dest,a.task.goal))
     assert r.state=="verified"
-    s.executor.type_text.assert_called_once_with(value)
+    s.executor.agent_insert_capture.assert_called_once_with(edit,value,s.cancel,200)
 
 
 def test_capture_never_leaks_private_data_or_writes_unsafe_destination():
@@ -78,7 +78,7 @@ def test_capture_never_leaks_private_data_or_writes_unsafe_destination():
     s=session([replace(start,observation_version=2)]);a=DesktopAgent(s)
     a.task=Task("Copy the fact into WhatsApp",workspace=ws)
     r=a._execute({"action":"insert_capture","target":"c1","slot":"a"},Frame.build(start,a.task.goal))
-    assert r.state=="waiting";s.executor.type_text.assert_not_called()
+    assert r.state=="waiting";s.executor.agent_insert_capture.assert_not_called()
 
 
 def test_same_title_different_window_is_never_clicked():
