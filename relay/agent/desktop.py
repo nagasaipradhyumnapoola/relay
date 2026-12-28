@@ -20,7 +20,7 @@ from relay.memory.journal import ExecState
 from relay.agent.workspace import Workspace, MAX_CAPTURE
 from relay.agent.fastpath import compile_steps, ground
 from relay.perception.visual_grounding import direct_target, locate
-from relay.agent.transfer import parse_transfer, action_for
+from relay.agent.transfer import parse_transfer, action_for, extract_match
 
 MAX_STEPS = 65
 MAX_SECONDS = 420
@@ -618,8 +618,20 @@ class DesktopAgent:
             value=fresh.selection
         elif target=="document":
             from relay.perception.text import document_text
-            result,ok=self.s.worker.run(lambda:document_text(MAX_CAPTURE+1),timeout=5)
+            exact_intent=parse_transfer(self.task.goal,self._editor_aliases) if a["slot"]=="exact_text" else None
+            limit=6000 if exact_intent else MAX_CAPTURE+1
+            result,ok=self.s.worker.run(lambda:document_text(limit),timeout=5)
             value=result[1] if ok and result else ""
+            if exact_intent:
+                original=extract_match(value,exact_intent)
+                if not original:
+                    return Receipt("capture","waiting","The requested content is absent or ambiguous in the readable document.")
+                # Check again using the same independent source. Longer documents
+                # can change beyond the UIA preview even with an unchanged title.
+                second,ok2=self.s.worker.run(lambda:document_text(limit),timeout=5)
+                if not ok2 or not second or extract_match(second[1],exact_intent)!=original:
+                    return Receipt("capture","stale","The requested document content changed during capture.")
+                value=original
         else:
             old=frame.controls.get(target)
             if not old or old.role not in ("Text","Document","Edit","ListItem","DataItem","HeaderItem"):

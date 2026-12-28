@@ -171,3 +171,15 @@ def test_long_voice_goals_use_unbiased_wider_beam():
     assert stt._transcribe.call_args.args[-2:]==(None,5)
     stt.transcribe_content(np.zeros(SAMPLE_RATE*8),beam_size=10)
     assert stt._transcribe.call_args.args[-2:]==(None,10)
+
+
+def test_document_only_accessibility_tree_extracts_exact_sentence():
+    from relay.agent.transfer import extract_match
+    goal="Copy the exact sentence beginning The amber from the current page into the open Notepad."
+    intent=parse_transfer(goal,{"notepad.exe":("notepad",)})
+    doc=UIElement(1,"Article","Document",(1,1,600,400),value="Heading\nThe amber lamp shines. The blue bird flies.",stable_id="doc")
+    f=Frame.build(snap(1,doc),goal)
+    assert action_for(intent,f,Workspace(),[])=={"action":"capture","target":"document","slot":"exact_text"}
+    assert extract_match(doc.value,intent)=="The amber lamp shines."
+    assert extract_match("The amber lamp shines. The amber fox runs.",intent) is None
+    assert extract_match("The amber incomplete",intent) is None

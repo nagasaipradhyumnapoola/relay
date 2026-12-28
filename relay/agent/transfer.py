@@ -45,6 +45,23 @@ def parse_transfer(goal, editor_aliases):
     return TransferGoal(m[1].lower(),prefix,dest,apps)
 
 
+def extract_match(text: str, intent: TransferGoal) -> str | None:
+    """Find one complete user-anchored item in fresh readable document content."""
+    if not isinstance(text,str) or not text.strip():
+        return None
+    if intent.kind=="sentence":
+        # Keep complete sentences only, split also at accessible paragraph
+        # boundaries (headings and paragraphs can share a Document control).
+        items=re.split(r"(?<=[.!?])\s+|[\r\n]+",text)
+        items=[v.strip() for v in items if re.search(r"[.!?]$",v.strip())]
+    elif intent.kind=="paragraph":
+        items=[v.strip() for v in re.split(r"\r?\n\s*\r?\n|[\r\n]+",text)]
+    else:
+        items=[v.strip() for v in re.split(r"[\r\n]+",text)]
+    hits=list(dict.fromkeys(v for v in items if v.casefold().startswith(intent.prefix.casefold()) and len(v)<=1500))
+    return hits[0] if len(hits)==1 else None
+
+
 def action_for(intent, frame, workspace, receipts):
     """Ground the next step, with exact destination identity and no UI guesses."""
     snap=frame.snapshot
@@ -68,7 +85,14 @@ def action_for(intent, frame, workspace, receipts):
             if len(value)>1500:
                 continue
             hits.append(cid)
-        return {"action":"capture","target":hits[0],"slot":"exact_text"} if len(hits)==1 else None
+        if len(hits)==1:
+            return {"action":"capture","target":hits[0],"slot":"exact_text"}
+        if not hits and snap.uia_available and any(e.role=="Document" for e in snap.elements):
+            # Some applications expose all content in one document rather than
+            # individual paragraph controls. The executor independently extracts
+            # the requested item from fresh document text, never its preview.
+            return {"action":"capture","target":"document","slot":"exact_text"}
+        return None
     candidates=[(k,w) for k,w in frame.windows.items()
                 if w.app.casefold() in intent.apps and (w.app,w.title)!=(capture.source,capture.title)]
     filenames=_FILE.findall(intent.destination)

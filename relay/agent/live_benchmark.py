@@ -200,7 +200,9 @@ def run(report_path):
                 task=session.desktop_agent.task
                 report["tasks"].append({"name":route,"status":"passed" if oracle() else "failed",
                     "seconds":round(time.monotonic()-begin,2),"attempts":len(task.receipts) if task else 0,
-                    "planner_state":task.state if task else "unknown","simulated_confirmations":assists,"error":error,
+                    "planner_state":task.state if task else "unknown","planner_reason":task.reason if task else "",
+                    "receipts":[{"action":r.action,"state":r.state,"detail":r.detail} for r in task.receipts] if task else [],
+                    "simulated_confirmations":assists,"error":error,
                     "timings":session.desktop_agent.metrics()})
                 session.desktop_agent.cancel();session._pending=None
                 # Close only this isolated fixture profile before another source
