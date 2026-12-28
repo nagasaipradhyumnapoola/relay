@@ -21,6 +21,7 @@ from relay.agent.workspace import Workspace, MAX_CAPTURE
 from relay.agent.fastpath import compile_steps, ground
 from relay.perception.visual_grounding import direct_target, locate
 from relay.agent.transfer import parse_transfer, action_for, extract_match
+from relay.agent.ordering import action_for as order_action, intent as order_intent, evidence as order_evidence
 
 MAX_STEPS = 65
 MAX_SECONDS = 420
@@ -486,6 +487,11 @@ class DesktopAgent:
         self._visual_frame = None
         self._direct_visual = False
         self._trusted_question = ""
+        ordering=order_action(self.task.goal,frame,self.task.receipts)
+        if ordering:
+            if ordering["action"]=="ask":
+                self._trusted_question="Several sort options match. Please specify the exact control or column."
+            return ordering
         # Exact named window goals can be solved without spending a model call.
         steps=compile_steps(self.task.goal)
         if not self.task.receipts and len(steps)==1 and steps[0].action=="switch_title":
@@ -1042,6 +1048,10 @@ class DesktopAgent:
                 if op == "done":
                     if t.transfer_verified and parse_transfer(t.goal,self._editor_aliases):
                         self._state("finished","I verified that the exact captured text is present in the intended local editor.")
+                        break
+                    order=order_intent(t.goal)
+                    if order and order_evidence(order,frame):
+                        self._state("finished","The current visible sort state matches the requested order.")
                         break
                     # A model assertion is not proof. Require current observed evidence plus
                     # at least a verified/observed action. Report exactly what we can confirm.

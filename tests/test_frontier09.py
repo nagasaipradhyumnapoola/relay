@@ -183,3 +183,29 @@ def test_document_only_accessibility_tree_extracts_exact_sentence():
     assert extract_match(doc.value,intent)=="The amber lamp shines."
     assert extract_match("The amber lamp shines. The amber fox runs.",intent) is None
     assert extract_match("The amber incomplete",intent) is None
+
+
+@pytest.mark.parametrize("goal,option,wrong",[
+    ("I want these records ordered from most recent to oldest.","Newest first","Oldest first"),
+    ("Sort files by newest modification first","Date modified, newest first","Date modified, oldest first"),
+    ("Order the results from oldest to newest","Earliest first","Latest first"),
+    ("Arrange the list Z to A","Name Z to A","Name A to Z"),
+])
+def test_order_goal_grounds_the_desired_direction(goal,option,wrong):
+    from relay.agent.ordering import action_for
+    f1=Frame.build(snap(1,button("Sort records"),button("Filter")),goal)
+    a=action_for(goal,f1,[])
+    assert f1.controls[a["target"]].name=="Sort records"
+    f2=Frame.build(snap(2,button("Sort records"),button(wrong),button(option)),goal)
+    a=action_for(goal,f2,[Receipt("click","observed","menu opened")])
+    assert f2.controls[a["target"]].name==option
+    assert action_for("Do not "+goal,f2,[]) is None
+    assert action_for(goal+" then send an email",f2,[]) is None
+
+
+def test_order_already_visible_is_not_repeated():
+    from relay.agent.ordering import action_for
+    goal="Sort by newest first"
+    state=replace(button("Current order: newest first"),role="Text")
+    f=Frame.build(snap(1,button("Sort"),state),goal)
+    assert action_for(goal,f,[])["action"]=="done"

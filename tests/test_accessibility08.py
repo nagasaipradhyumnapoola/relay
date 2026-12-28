@@ -173,9 +173,13 @@ def test_transient_uia_proxy_cannot_invalidate_same_foreground_read():
     s._reading_scope=scope
     s._reading_attention=Attention(scope,(("Article","old-proxy"),),())
     s._reading_revision="known-body"
+    s._reading_recheck=__import__("threading").Event()
     s.screen_scope=lambda:scope
     assert not s._reading_attention_changed(Attention((99,"msedge.exe","Transient"),(),()))
     assert not s._reading_attention_changed(Attention(scope,(("Article","new-proxy"),),()))
+    assert not s._reading_attention_changed(Attention(scope,(("Different tab","new"),),()))
+    assert s._reading_recheck.is_set()
+    s._reading_revision=None
     assert s._reading_attention_changed(Attention(scope,(("Different tab","new"),),()))
     s.screen_scope=lambda:(11,"msedge.exe","Other")
     assert s._reading_attention_changed(Attention(scope,(("Article","new-proxy"),),()))

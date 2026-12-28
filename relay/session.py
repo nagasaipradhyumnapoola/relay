@@ -212,6 +212,7 @@ class Session:
         self._reading_scope = None
         self._reading_attention = None
         self._reading_watch_stop = None
+        self._reading_recheck = None
         self.reader = Reader(
             speak_part=self._speak_part,
             say=lambda t: self.say(t, _REQ),
@@ -365,6 +366,7 @@ class Session:
                 self._reading_revision = None
                 stop=getattr(self,"_reading_watch_stop",None)
                 self._reading_watch_stop = None
+                self._reading_recheck = None
                 if stop is not None:
                     stop.set()
                 self.reader.clear()
@@ -383,15 +385,20 @@ class Session:
             return False
         if expected.scope!=current.scope:
             return False  # ignore a transient/cross-window UIA snapshot
+        from relay.reading.attention import changed
+        if getattr(self,"_reading_revision",None) is not None:
+            # Browser providers can momentarily surface the wrong selected
+            # tab/proxy in an unchanged native foreground window. A semantic
+            # identity change is a trigger to re-read the active document,
+            # not proof that its content changed. Do not abort good speech.
+            if changed(expected,current):
+                recheck=getattr(self,"_reading_recheck",None)
+                if recheck is not None:
+                    recheck.set()
+            return False
         if expected.tabs and current.tabs:
-            # Runtime IDs may be regenerated while the same tab is selected.
-            # A different selected name is meaningful; same-name documents are
-            # independently checked by full content revision.
             if tuple(sorted(x[0] for x in expected.tabs))!=tuple(sorted(x[0] for x in current.tabs)):
                 return True
-        if getattr(self,"_reading_revision",None) is not None:
-            return False
-        from relay.reading.attention import changed
         return changed(expected,current)
 
     def _reading_current(self):
@@ -436,6 +443,8 @@ class Session:
         if previous is not None:
             previous.set()
         self._reading_watch_stop=stop
+        recheck=threading.Event()
+        self._reading_recheck=recheck
         def still_current():
             return not stop.is_set() and self._reading_watch_stop is stop and self._reading_scope==scope
         def foreground_watch():
@@ -468,7 +477,8 @@ class Session:
                     break
                 if current and not self._reading_attention:
                     self._reading_attention=current
-                if content_probe and (time.monotonic()>=next_content or changed(self._reading_attention,current)):
+                if content_probe and (recheck.is_set() or time.monotonic()>=next_content or changed(self._reading_attention,current)):
+                    recheck.clear()
                     next_content=time.monotonic()+.9
                     result,ok=self.worker.run(content_probe,timeout=.9)
                     if stop.is_set() or self._reading_watch_stop is not stop:
