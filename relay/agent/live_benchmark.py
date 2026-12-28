@@ -1,6 +1,7 @@
 """Opt-in, independently scored live Windows acceptance benchmark.
 
-Uses REAL Edge/Notepad windows and the actual bundled model. The scoring process
+Uses real Edge/Notepad and a separate native test editor process, plus the
+actual bundled model where reasoning is needed. The scoring process
 reads a temporary output file and receives a click event from a local web fixture;
 neither the planner nor Relay's outcome messages are used as the success oracle.
 Only execute on a disposable, interactive Windows desktop. No external network,
@@ -12,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json
 import os
+import random
 import subprocess
 import tempfile
 import threading
@@ -54,18 +56,34 @@ def _wait_window(fragment,timeout=20):
     return None
 
 
-def _server(sentence,hits,revision):
+def _server(sentence,hits,revision,sort_events=None):
     source=("<!doctype html><title>Relay benchmark source</title><main><h1>Source</h1>"
             f"<p>{sentence}</p></main>")
+    # Randomize the real target location so the oracle cannot be passed by
+    # fixed screen coordinates or a memorized fixture.
+    rng=random.SystemRandom()
+    x=rng.choice([170,490]); y=rng.choice([112,236]); other=660-x
     visual="""<!doctype html><title>Relay benchmark visual</title>
 <h1>Visual navigation test</h1><canvas id="c" width="660" height="360"></canvas>
 <script>const c=document.getElementById('c'),ctx=c.getContext('2d');
 ctx.fillStyle='#f2f2f2';ctx.fillRect(0,0,660,360);
-ctx.fillStyle='#087e83';ctx.beginPath();ctx.arc(170,180,49,0,Math.PI*2);ctx.fill();
-ctx.fillStyle='#d78926';ctx.fillRect(440,130,100,100);
+ctx.fillStyle='#087e83';ctx.beginPath();ctx.arc(TARGET_X,TARGET_Y,49,0,Math.PI*2);ctx.fill();
+ctx.fillStyle='#d78926';ctx.fillRect(OTHER_X-50,TARGET_Y-50,100,100);
 c.onclick=(e)=>{const b=c.getBoundingClientRect(),x=(e.clientX-b.left)*660/b.width,y=(e.clientY-b.top)*360/b.height;
-const hit=(x-170)**2+(y-180)**2<=49**2?'correct':'wrong';
-fetch('/hit',{method:'POST',body:hit});document.querySelector('h1').textContent='Click received';};</script>"""
+const hit=(x-TARGET_X)**2+(y-TARGET_Y)**2<=49**2?'correct':'wrong';
+fetch('/hit',{method:'POST',body:hit});document.querySelector('h1').textContent='Click received';};</script>""".replace("TARGET_X",str(x)).replace("TARGET_Y",str(y)).replace("OTHER_X",str(other))
+    sort_page="""<!doctype html><title>Relay benchmark records</title>
+<main><h1>Records</h1><button id="sort">Sort records</button><button>Filter</button>
+<button>Help</button><button>Refresh</button><button>Appearance</button><button>About</button>
+<section id="panel"></section><p id="order">Current order: alphabetical</p></main>
+<script>document.getElementById('sort').onclick=()=>{
+ fetch('/sort-event',{method:'POST',body:'menu'});
+ document.getElementById('panel').innerHTML='<button id="old">Oldest first</button> <button id="new">Newest first</button>';
+ document.getElementById('old').onclick=()=>choose('oldest');
+ document.getElementById('new').onclick=()=>choose('newest');
+};
+function choose(order){fetch('/sort-event',{method:'POST',body:order});document.getElementById('order').textContent='Current order: '+order+' first';document.getElementById('panel').innerHTML='';}
+</script>"""
     attention="""<!doctype html><title>Relay benchmark attention</title><main id="content">
 <h1>Current reading</h1><p>The old article describes a quiet river and a yellow boat.</p></main>
 <script>let updated=false;setInterval(async()=>{if(!updated&&(await(await fetch('/revision')).text())==='1'){
@@ -75,16 +93,18 @@ updated=true;document.getElementById('content').innerHTML='<h1>Current reading</
         def do_GET(self):
             if self.path=="/revision":
                 self.send_response(200);self.send_header("Cache-Control","no-store");self.end_headers();self.wfile.write(b"1" if revision.is_set() else b"0");return
-            if self.path not in ("/source","/visual","/attention"):
+            if self.path not in ("/source","/visual","/attention","/sort"):
                 self.send_error(404);return
-            data={"/source":source,"/visual":visual,"/attention":attention}[self.path].encode()
+            data={"/source":source,"/visual":visual,"/attention":attention,"/sort":sort_page}[self.path].encode()
             self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8");self.end_headers();self.wfile.write(data)
         def do_POST(self):
-            if self.path!="/hit" or int(self.headers.get("Content-Length",0))>20:
+            if self.path not in ("/hit","/sort-event") or int(self.headers.get("Content-Length",0))>20:
                 self.send_error(400);return
             hit=self.rfile.read(int(self.headers.get("Content-Length",0))).decode("ascii","ignore")
-            if hit in ("correct","wrong"):
+            if self.path=="/hit" and hit in ("correct","wrong"):
                 hits.append(hit)
+            elif self.path=="/sort-event" and sort_events is not None and hit in ("menu","newest","oldest"):
+                sort_events.append(hit)
             self.send_response(204);self.end_headers()
     server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
     threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -92,7 +112,7 @@ updated=true;document.getElementById('content').innerHTML='<h1>Current reading</
 
 
 def run(report_path):
-    report={"benchmark":"Relay live Windows acceptance v1","oracle":"Independent disk contents and local canvas click events",
+    report={"benchmark":"Relay live Windows acceptance v2","oracle":"Independent disk contents and local canvas click events",
             "model":"bundled-local","tasks":[],"status":"not_run"}
     path=Path(report_path)
     def publish():
@@ -121,7 +141,7 @@ def run(report_path):
         suffix=uuid.uuid4().hex[:5]
         expected=f"The amber lantern rests beside the cedar shelf, marker {suffix}."
         target=work/"relay-bench-destination.txt";target.write_text("",encoding="utf-8")
-        hits=[];revision=threading.Event();server=_server(expected,hits,revision)
+        hits=[];sort_events=[];revision=threading.Event();server=_server(expected,hits,revision,sort_events)
         url=f"http://127.0.0.1:{server.server_port}"
         try:
             session=Session(speak=lambda _t:None,db_path=":memory:",apps=AppCatalog(entries=[AppEntry("Notepad","notepad.exe")]))
@@ -130,17 +150,38 @@ def run(report_path):
             if not session.reload_assistant() or not session.uses_local_ai():
                 report["reason"]="Bundled local model could not initialize."
                 return publish()
-            notepad=subprocess.Popen(["notepad.exe",str(target)]);processes.append(notepad)
-            dest=_wait_window(target.name)
+            # Dedicated fixture is a real distinct Win32 process. The test
+            # grants only its exact name to the agent's in-memory editor policy.
+            # The production editor allowlist is unchanged.
+            editor_path=Path(os.environ.get("RELAY_BENCHMARK_EDITOR",""))
+            fixture_dest=work/"native-editor-output.txt"
+            fixture=None
+            if editor_path.is_file() and editor_path.name.casefold()=="relay-benchmark-editor.exe":
+                native=subprocess.Popen([str(editor_path),str(fixture_dest)]);processes.append(native)
+                fixture=_wait_window("Relay benchmark editor")
+                if fixture and fixture.app.casefold()==editor_path.name.casefold():
+                    session.desktop_agent._editor_aliases[fixture.app.casefold()]=("benchmark editor",)
+                else:
+                    fixture=None
+            if not fixture:
+                report["tasks"].append({"name":"cross_application","status":"skipped","reason":"No observable independent native editor fixture"})
+            try:
+                notepad=subprocess.Popen(["notepad.exe",str(target)]);processes.append(notepad)
+                dest=_wait_window(target.name)
+            except OSError:
+                dest=None
             if not dest:
                 report["tasks"].append({"name":"source","status":"skipped","reason":"No observable interactive Notepad window"})
             for route,title,goal,oracle in [
+                ("cross_application","Relay benchmark source","Copy the exact sentence beginning The from the current page into the open benchmark editor.",lambda:score_transfer(fixture_dest,expected)),
+                ("sort","Relay benchmark records","I want these records ordered from most recent to oldest.",lambda:list(sort_events)==["menu","newest"]),
                 ("source","Relay benchmark source",f"Copy the exact sentence beginning The from the current Relay benchmark source page into existing {target.name} in Notepad, then save {target.name}. Do not copy the heading or change the source.",lambda:score_transfer(target,expected)),
                 ("visual","Relay benchmark visual","Visually click the teal circle icon on the current canvas, not the orange square. Do not leave this window.",lambda:score_visual(hits)),
             ]:
-                if route=="source" and not dest:
+                if (route=="source" and not dest) or (route=="cross_application" and not fixture):
                     continue
-                browser=subprocess.Popen([str(edge),f"--user-data-dir={work/route}","--no-first-run","--disable-sync","--disable-background-networking",f"--app={url}/{route}"])
+                page="source" if route=="cross_application" else route
+                browser=subprocess.Popen([str(edge),f"--user-data-dir={work/route}","--no-first-run","--disable-sync","--disable-background-networking",f"--app={url}/{page}"])
                 processes.append(browser)
                 source=_wait_window(title)
                 if not source:
@@ -162,6 +203,13 @@ def run(report_path):
                     "planner_state":task.state if task else "unknown","simulated_confirmations":assists,"error":error,
                     "timings":session.desktop_agent.metrics()})
                 session.desktop_agent.cancel();session._pending=None
+                # Close only this isolated fixture profile before another source
+                # page with the same title is launched.
+                from relay.system.windows import request_close
+                try:
+                    request_close(source.hwnd)
+                except Exception:
+                    pass
             browser=subprocess.Popen([str(edge),f"--user-data-dir={work/'attention'}","--no-first-run","--disable-sync","--disable-background-networking",f"--app={url}/attention"])
             processes.append(browser)
             window=_wait_window("Relay benchmark attention")

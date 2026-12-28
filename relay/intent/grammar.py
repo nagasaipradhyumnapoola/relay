@@ -740,6 +740,11 @@ def parse(utterance: str) -> Intent:
     if m:
         return I(Kind.AGENT_TASK, goal=m.group(1))
 
+    if re.match(r"^(?:switch to|open) (?:the )?(?:open )?window (?:titled|named|called)\b",low):
+        return I(Kind.AGENT_TASK,goal=raw)
+    from relay.perception.visual_grounding import direct_target
+    if direct_target(raw):
+        return I(Kind.AGENT_TASK,goal=raw)
     if low in ("describe screen visually", "describe the screen visually", "describe the image on screen", "what is on screen visually"):
         return I(Kind.AGENT_TASK, goal="Describe the current screen visually")
     # Natural requests spanning two apps must reach the adaptive task controller
@@ -1539,6 +1544,21 @@ def parse(utterance: str) -> Intent:
         if rm:
             slots["role"] = rm.group(1).replace("check box", "checkbox")
         return Intent(Kind.ACTIVATE, slots, raw)
+
+    # Outcome requests that are not literal commands: don't turn them into
+    # conversational advice. Require a desktop object / operation and an
+    # explicit action or desired state. Earlier native commands still win.
+    if re.match(r"^(?:sort|order|filter|arrange|organize|configure|navigate|fill out|download|"
+                r"prepare|create|edit|switch|move|transfer|copy|collect|open|change|enable|disable)\b",low) and re.search(
+            r"\b(?:screen|window|app|application|page|tab|list|menu|settings|options|document|"
+            r"spreadsheet|file|folder|form|editor|browser|notepad|excel|word|edge|chrome)\b",low):
+        return I(Kind.AGENT_TASK,goal=raw)
+    if re.match(r"^(?:i (?:want|need|would like)|i'd like)\b",raw,re.I) and re.search(
+            r"\b(?:sorted|ordered|filtered|arranged|opened|selected|enabled|disabled|"
+            r"copied|saved|filled|updated|displayed)\b",low) and re.search(
+            r"\b(?:list|screen|page|window|app|settings|options|file|folder|document|"
+            r"spreadsheet|form|tab|browser)\b",low):
+        return I(Kind.AGENT_TASK,goal=raw)
 
     # Perplexity voice assistant inquiry / research / entity lookups
     if (

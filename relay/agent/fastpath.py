@@ -22,6 +22,7 @@ _QUOTED = re.compile(r'^type\s+"([^"\r\n]{1,1500})"$', re.I)
 _LABEL = re.compile(r"^(click|open|switch to)\s+([\w .()'-]{1,100})$", re.I)
 _COMPLEX = re.compile(r"\b(?:and|or|until|unless|after|before|which|where|when|then|first|last|all|any)\b", re.I)
 _TRANSFER = re.compile(r"^copy\s+(?:the\s+)?selected text\s+(?:into|to)\s+(?:the\s+)?open\s+(notepad|word|wordpad|excel|libreoffice writer|libreoffice calc)(?:\s+window)?[.]?$",re.I)
+_TOGGLE = re.compile(r"^(?:turn|switch) (on|off) (?:the )?([\w .()'-]{1,100})$",re.I)
 _WINDOW = re.compile(r'^switch to (?:the )?(?:open )?window (?:titled|named|called)\s+["\']?([^"\'\r\n]{1,150}?)["\']?[.!]?$', re.I)
 _EDITORS={"notepad":{"notepad.exe"},"word":{"winword.exe"},"wordpad":{"wordpad.exe"},
           "excel":{"excel.exe"},"libreoffice writer":{"soffice.exe","soffice.bin"},
@@ -30,6 +31,11 @@ _EDITORS={"notepad":{"notepad.exe"},"word":{"winword.exe"},"wordpad":{"wordpad.e
 
 def compile_steps(goal: str) -> tuple[ExplicitStep, ...]:
     """Return an entire exact sequence, or no plan. Quoted THEN is literal."""
+    # Explicit visual color/shape requests must use visual grounding rather
+    # than being mistaken for a literal UIA label.
+    from relay.perception.visual_grounding import direct_target
+    if direct_target(goal):
+        return ()
     transfer=_TRANSFER.fullmatch(goal.strip())
     if transfer:
         app=transfer[1].lower()
@@ -44,6 +50,10 @@ def compile_steps(goal: str) -> tuple[ExplicitStep, ...]:
         win=_WINDOW.fullmatch(clause)
         if win:
             steps.append(ExplicitStep("switch_title",win[1].strip()))
+            continue
+        toggle=_TOGGLE.fullmatch(clause)
+        if toggle and not _COMPLEX.search(toggle[2]):
+            steps.append(ExplicitStep("toggle_"+toggle[1].lower(),toggle[2].strip()))
             continue
         m = _QUOTED.fullmatch(clause)
         if m:
@@ -65,6 +75,11 @@ def compile_steps(goal: str) -> tuple[ExplicitStep, ...]:
 
 def ground(step: ExplicitStep, frame, workspace=None, destination=None):
     """Return one exact observable action; never guess or match a substring."""
+    if step.action in ("toggle_on","toggle_off"):
+        hits=[(k,e) for k,e in frame.controls.items()
+              if e.provenance=="uia" and e.name.casefold().strip()==step.argument.casefold()
+              and type(e.states.get("toggled")) is bool]
+        return {"action":"set_toggle","target":hits[0][0],"state":step.action[7:]} if len(hits)==1 else None
     if step.action == "click":
         hits = [(k, e) for k, e in frame.controls.items()
                 if e.provenance == "uia" and e.name.casefold().strip() == step.argument.casefold()

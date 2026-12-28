@@ -21,8 +21,8 @@ from relay.system.windows import WindowInfo
 
 
 def run(report_path):
-    report={"benchmark":"Relay actual-model synthetic-state oracle v1",
-            "scope":"Generated semantic states and image; no real Windows actions",
+    report={"benchmark":"Relay production planner cascade synthetic-state oracle v2",
+            "scope":"Actual bundled model for reasoning; deterministic grounding when possible. Generated states only, not real Windows actions.",
             "tasks":[],"status":"unavailable","model":"bundled-local"}
     rng=random.Random()
     runtime=LocalRuntime()
@@ -88,7 +88,7 @@ def run(report_path):
         except Exception as e:
             ok=False;err=type(e).__name__
         report["tasks"].append({"name":"exact_window_disambiguation","status":"passed" if ok else "failed",
-                                "seconds":round(time.monotonic()-begin,2),"error":err})
+                                "seconds":round(time.monotonic()-begin,2),"error":err,"model_calls":agent.task.model_calls})
         # Independent coordinate oracle against a generated image, not a model
         # explanation or screenshot-caption score. Never executes the click.
         from PIL import Image,ImageDraw
@@ -108,7 +108,7 @@ def run(report_path):
         except Exception as e:
             ok=False;err=type(e).__name__
         report["tasks"].append({"name":"visual_coordinate_grounding","status":"passed" if ok else "failed",
-                                "seconds":round(time.monotonic()-begin,2),"error":err})
+                                "seconds":round(time.monotonic()-begin,2),"error":err,"model_calls":agent.task.model_calls})
         report["status"]="completed"
         return 0
     except Exception as e:

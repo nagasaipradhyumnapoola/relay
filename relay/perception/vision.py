@@ -17,7 +17,12 @@ class VisualFrame:
 
     def data_url(self):
         out = io.BytesIO()
-        self.image.save(out, "JPEG", quality=82)
+        # The full-resolution frame remains available for click validation.
+        # Compact only the model's copy; normalized coordinates stay invariant.
+        from PIL import Image
+        image=self.image.copy()
+        image.thumbnail((896,672),Image.Resampling.LANCZOS)
+        image.save(out,"JPEG",quality=82)
         return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode("ascii")
 
     def point(self, x: int, y: int):

@@ -26,7 +26,7 @@ import os as _os
 _os.environ.setdefault("KMP_BLOCKTIME", "0")
 _os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 
-__version__ = "0.8.2"
+__version__ = "0.9.0"
 
 
 def inference_threads() -> int:

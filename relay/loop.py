@@ -156,6 +156,10 @@ class Dispatcher:
                 log.warning("control command failed: %s", e)
             return
         if self._busy.is_set():
+            agent=getattr(self.session,"desktop_agent",None)
+            if agent and agent.active and intent.kind==Kind.AGENT_TASK:
+                self.session.cancel.set()
+                text="change computer task to "+intent.get("goal",text)
             low = text.lower()
             if low.startswith(("change computer task to ", "redirect computer task to ", "change agent task to ")) or low in ("cancel computer task", "stop computer task", "disable computer assistance"):
                 if getattr(self.session, "desktop_agent", None) and self.session.desktop_agent.active:

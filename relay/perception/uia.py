@@ -120,7 +120,8 @@ def _actions_and_value(ctrl, role: str, name: str) -> tuple[tuple[str, ...], str
     if has("GetTogglePattern"):
         actions.append("toggle")
         try:
-            states["toggled"] = int(ctrl.GetTogglePattern().ToggleState) == 1
+            toggle = int(ctrl.GetTogglePattern().ToggleState)
+            states["toggled"] = bool(toggle) if toggle in (0, 1) else None
         except Exception:
             pass
     if has("GetExpandCollapsePattern"):

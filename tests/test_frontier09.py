@@ -1,0 +1,147 @@
+"""Grounded intelligence regressions; OS effects tested independently in CI."""
+from dataclasses import replace
+import json
+import random
+import threading
+import time
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+
+import pytest
+from PIL import Image,ImageDraw
+
+from relay.agent.desktop import DesktopAgent,Frame,Receipt,Task,decode_action
+from relay.agent.fastpath import compile_steps,ground
+from relay.agent.transfer import parse_transfer,action_for
+from relay.agent.workspace import Workspace
+from relay.perception.semantic import ScreenSnapshot,UIElement
+from relay.perception.visual_grounding import direct_target,locate
+from relay.perception.vision import VisualFrame
+from relay.system.windows import WindowInfo
+from relay.intent import parse,Kind
+from relay.memory.journal import ExecState
+from tests.test_frontier_agent import fixture,button,snap
+
+
+@pytest.mark.parametrize("color,shape,fill",[("teal","circle","#087e83"),("red","square","#e61818"),
+    ("green","rectangle","#20a020"),("blue","circle","#2050d9"),("orange","square","#d78926")])
+def test_visual_grounding_random_positions_and_scale(color,shape,fill):
+    rng=random.Random(15)
+    for _ in range(12):
+        w,h=rng.choice([(640,400),(1000,700),(1280,900)])
+        x,y=rng.randint(100,w-100),rng.randint(90,h-90)
+        rad=rng.randint(25,55)
+        im=Image.new("RGB",(w,h),"white")
+        d=ImageDraw.Draw(im)
+        if shape=="circle":
+            d.ellipse((x-rad,y-rad,x+rad,y+rad),fill=fill)
+        elif shape=="square":
+            d.rectangle((x-rad,y-rad,x+rad,y+rad),fill=fill)
+        else:
+            d.rectangle((x-rad,y-rad//2,x+rad,y+rad//2),fill=fill)
+        vf=VisualFrame(1,"app.exe","Canvas",(50,80,w+50,h+80),im,time.monotonic())
+        a=locate(vf,direct_target(f"click the {color} {shape} on the canvas"))
+        assert a is not None
+        px,py=vf.point(a["x"],a["y"])
+        assert abs(px-x-50)<=3 and abs(py-y-80)<=3
+
+
+def test_ambiguous_visual_candidates_and_multi_step_goal_abstain():
+    im=Image.new("RGB",(480,300),"white")
+    d=ImageDraw.Draw(im)
+    d.ellipse((40,80,120,160),fill="#087e83")
+    d.ellipse((300,80,380,160),fill="#087e83")
+    vf=VisualFrame(1,"app.exe","Canvas",(0,0,480,300),im,0)
+    assert locate(vf,direct_target("click the teal circle")) is None
+    assert direct_target("click the teal circle then click Save") is None
+    assert direct_target("don't click the teal circle") is None
+
+
+def test_direct_visual_skips_inference():
+    im=Image.new("RGB",(400,300),"white")
+    ImageDraw.Draw(im).ellipse((140,100,240,200),fill="#087e83")
+    vf=VisualFrame(1,"app.exe","Canvas",(0,0,400,300),im,0)
+    s=NS(assistant=NS(router=NS(stream=Mock())),uses_local_ai=lambda:True,cancel=threading.Event())
+    a=DesktopAgent(s,visual_provider=lambda _:vf);a.task=Task("Visually click the teal circle")
+    action=a._decide(Frame.build(ScreenSnapshot(1,"app.exe","Canvas",foreground_hwnd=1),a.task.goal),None)
+    assert action["action"]=="visual_click"
+    assert a.task.model_calls==0 and a.task.visual_groundings==1
+    s.assistant.router.stream.assert_not_called()
+
+
+def test_small_semantic_screen_uses_text_not_full_image():
+    s=NS(assistant=NS(router=NS(stream=Mock(return_value=iter(['{"action":"click","target":"c1"}'])))),
+         uses_local_ai=lambda:True,cancel=threading.Event())
+    provider=Mock(side_effect=AssertionError("unnecessary screenshot"))
+    a=DesktopAgent(s,visual_provider=provider);a.task=Task("Show the next screen")
+    a._decide(Frame.build(snap(1,button("Next")),a.task.goal),None)
+    assert a.task.model_calls==1
+    provider.assert_not_called()
+
+
+def test_toggle_desired_state_already_true_never_clicks():
+    el=replace(button("Show grid"),role="CheckBox",states={"toggled":True})
+    a,s,_,_=fixture([snap(2,el)])
+    a.task=Task("turn on Show grid")
+    f=Frame.build(snap(1,el),a.task.goal)
+    r=a._execute(ground(compile_steps(a.task.goal)[0],f),f)
+    assert r.state=="verified"
+    s.executor.agent_invoke.assert_not_called()
+
+
+def test_toggle_is_verified_against_desired_state():
+    el=replace(button("Show grid"),role="CheckBox",states={"toggled":False})
+    on=replace(el,states={"toggled":True})
+    a,s,_,_=fixture([snap(2,el),snap(3,el),snap(4,on)])
+    s.executor.agent_set_toggle=Mock(return_value=NS(state=ExecState.EXECUTED))
+    a.task=Task("turn on Show grid")
+    r=a._execute({"action":"set_toggle","target":"c1","state":"on"},Frame.build(snap(1,el),a.task.goal))
+    assert r.state=="verified"
+    s.executor.agent_set_toggle.assert_called_once()
+    with pytest.raises(ValueError):
+        decode_action('{"action":"set_toggle","target":"c1","state":"flip"}')
+
+
+def test_exact_transfer_derives_capture_switch_focus_insert():
+    txt="A copper bird sits on a blue fence."
+    source=UIElement(1,txt,"Text",(1,1,500,100),stable_id="text")
+    goal="Copy the exact sentence beginning A copper from the current page into the open Notepad notes.txt."
+    intent=parse_transfer(goal,{"notepad.exe":("notepad",)})
+    assert intent
+    w=WindowInfo(20,"notes.txt - Notepad","notepad.exe")
+    wrong=WindowInfo(21,"other.txt - Notepad","notepad.exe")
+    fs=Frame.build(ScreenSnapshot(1,"edge.exe","Source",elements=[source],foreground_hwnd=1),goal,windows=[wrong,w])
+    ws=Workspace()
+    assert action_for(intent,fs,ws,[])=={"action":"capture","target":"c1","slot":"exact_text"}
+    assert ws.put("exact_text",txt,"edge.exe","Source")
+    assert action_for(intent,fs,ws,[])=={"action":"switch_window","window":"w2"}
+    e=UIElement(1,"Editor","Edit",(1,1,400,300),stable_id="edit")
+    d=ScreenSnapshot(2,"notepad.exe",w.title,e,[e],foreground_hwnd=20)
+    f=Frame.build(d,goal,windows=[wrong,w])
+    assert action_for(intent,f,ws,[])=={"action":"insert_capture","target":"c1","slot":"exact_text"}
+    assert action_for(intent,f,ws,[Receipt("insert_capture","verified","present")])=={"action":"done","evidence":[]}
+    assert txt not in json.dumps(ws.public())
+
+
+def test_transfer_ambiguity_and_complex_instruction_abstain():
+    goal="Copy the text beginning A fox into the open Notepad."
+    intent=parse_transfer(goal,{"notepad.exe":("notepad",)})
+    e=UIElement(1,"A fox jumps","Text",(1,1,200,30),stable_id="1")
+    other=replace(e,name="A fox sleeps",bbox=(1,50,200,80),stable_id="2")
+    f=Frame.build(snap(1,e,other),goal)
+    assert action_for(intent,f,Workspace(),[]) is None
+    assert parse_transfer(goal+" Then send it to Bob.",{"notepad.exe":("notepad",)}) is None
+
+
+def test_receipts_keep_grounded_subject_not_generated_content():
+    first,second=button("Next"),button("Details",2)
+    a,s,_,_=fixture([snap(1,first),snap(2,first),snap(3,second),snap(4,second)])
+    a.start("click Next")
+    assert a.task.receipts[0].subject=="Next"
+
+
+def test_natural_outcome_tasks_route_to_adaptive_controller():
+    assert parse("I want the list ordered by newest modification first.").kind==Kind.AGENT_TASK
+    assert parse("Switch to the open window titled Quarterly report.").kind==Kind.AGENT_TASK
+    assert parse("Sort the list by date.").kind==Kind.AGENT_TASK
+    assert parse("What is the capital of India?").kind==Kind.ASK

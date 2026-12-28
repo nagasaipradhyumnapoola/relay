@@ -34,7 +34,7 @@ jobs:
         run: |
           $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-test-data"
           $env:RELAY_OFFLINE = "1"
-          python -m pytest tests/test_accessibility08.py tests/test_audio.py tests/test_daily.py tests/test_headphones.py tests/test_frontier07.py tests/test_frontier06.py tests/test_zero_setup.py tests/test_frontier_agent.py tests/test_delta_engine_60_steps.py tests/test_safety.py tests/test_llm.py tests/test_52_chains.py tests/test_perception.py tests/test_goals_workspace.py tests/test_foundation.py -m "not integration" -o addopts="" -q
+          python -m pytest tests/test_frontier09.py tests/test_accessibility08.py tests/test_audio.py tests/test_daily.py tests/test_headphones.py tests/test_frontier07.py tests/test_frontier06.py tests/test_zero_setup.py tests/test_frontier_agent.py tests/test_delta_engine_60_steps.py tests/test_safety.py tests/test_llm.py tests/test_52_chains.py tests/test_perception.py tests/test_goals_workspace.py tests/test_foundation.py -m "not integration" -o addopts="" -q
           if ($LASTEXITCODE -ne 0) { throw "Agent regression tests failed" }
           Remove-Item Env:RELAY_OFFLINE
           Remove-Item Env:RELAY_DATA_DIR
@@ -132,10 +132,20 @@ jobs:
           $env:HTTPS_PROXY = "http://127.0.0.1:9"
           $env:RELAY_BENCHMARK_DISPOSABLE = "1"
           $report = Join-Path (Resolve-Path release).Path "BENCHMARK_RESULTS.json"
+          $csc = "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+          $editor = Join-Path $env:RUNNER_TEMP "relay-benchmark-editor.exe"
+          & $csc /nologo /target:winexe /platform:x64 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$editor" packaging/BenchmarkEditor.cs
+          if ($LASTEXITCODE -ne 0) { throw "Native independent editor fixture compile failed" }
+          $env:RELAY_BENCHMARK_EDITOR = $editor
           & "$extract/relay-cli.exe" --live-benchmark $report
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $report)) { throw "Benchmark runner did not produce a report" }
           $result = Get-Content $report -Raw | ConvertFrom-Json
           Write-Host "Live independently scored tasks: $($result.passed)/$($result.attempted) attempted; status $($result.status)"
+          foreach ($name in @("cross_application","visual")) {
+            if (-not ($result.tasks | Where-Object { $_.name -eq $name -and $_.status -eq "passed" })) {
+              throw "Required new live automation check failed: $name"
+            }
+          }
       - name: Generate asset checksums
         id: verified_checksums
         shell: pwsh
@@ -151,7 +161,7 @@ jobs:
           $bench = Get-Content release/BENCHMARK_RESULTS.json -Raw | ConvertFrom-Json
           $planner = Get-Content release/PLANNER_RESULTS.json -Raw | ConvertFrom-Json
           $access = Get-Content release/ACCESSIBILITY_RESULTS.json -Raw | ConvertFrom-Json
-          $notes = "Windows 10/11 x64. Free unsigned single-file installer with offline speech and local Qwen3-VL 2B AI. No personal key, model download, account or setup wizard required. Exact local sequences and selected-text transfers without model inference, compact semantic planning, bounded recovery, coalesced desktop events, full-content reading revision checks. Pixel-only actions require spoken confirmation; no claim of guaranteed arbitrary task success. Automated offline speech and vision smoke tests passed. Prioritized single audio output, pre-synthesized reading, generation-safe document watching, same-window read retry, and non-blocking action feedback. All seven eyes-free acceptance cases required before release. Eyes-free acceptance: $($access.passed)/$($access.attempted) attempted, status $($access.status); see ACCESSIBILITY_RESULTS.json for actual-model PCM and live GUI results. No physical microphone/speaker or blind-user trial; skipped cases are not passes. Live benchmark: $($bench.passed)/$($bench.attempted) attempted, status $($bench.status). Inspect BENCHMARK_RESULTS.json (skipped/unavailable cases are not passes). Actual bundled model synthetic planner score: $($planner.passed)/$($planner.attempted) attempted, status $($planner.status); see PLANNER_RESULTS.json. Synthetic states are NOT real desktop actions. This is a small acceptance suite, not OSWorld or proof of Skydive parity. SHA-256 checksums included."
+          $notes = "Windows 10/11 x64. Free unsigned single-file installer with offline speech and local Qwen3-VL 2B AI. No personal key, model download, account or setup wizard required. Faster explicit visual grounding, verified state-setting, goal-derived exact text transfers to an identified local editor, and more responsive task redirection. Independent browser-to-native-editor and randomized visual click checks required. Exact local sequences and selected-text transfers without model inference, compact semantic planning, bounded recovery, coalesced desktop events, full-content reading revision checks. Pixel-only actions require spoken confirmation; no claim of guaranteed arbitrary task success. Automated offline speech and vision smoke tests passed. Prioritized single audio output, pre-synthesized reading, generation-safe document watching, same-window read retry, and non-blocking action feedback. All seven eyes-free acceptance cases required before release. Eyes-free acceptance: $($access.passed)/$($access.attempted) attempted, status $($access.status); see ACCESSIBILITY_RESULTS.json for actual-model PCM and live GUI results. No physical microphone/speaker or blind-user trial; skipped cases are not passes. Live benchmark: $($bench.passed)/$($bench.attempted) attempted, status $($bench.status). Inspect BENCHMARK_RESULTS.json (skipped/unavailable cases are not passes). Production planner cascade synthetic score: $($planner.passed)/$($planner.attempted) attempted, status $($planner.status); see PLANNER_RESULTS.json. Synthetic states are NOT real desktop actions. This is a small acceptance suite, not OSWorld or proof of Skydive parity. SHA-256 checksums included."
           # GitHub's workflow token cannot tag certain stale commits containing
           # workflow changes. Publish only if this verified build is still HEAD.
           $head = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/main" --jq ".object.sha"

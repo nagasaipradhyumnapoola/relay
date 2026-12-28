@@ -113,6 +113,23 @@ def invoke(name: str, role: str, bbox, strict=False, focus_only=False) -> bool:
     return False
 
 
+def set_toggle(name: str, role: str, bbox, desired: bool, cancel) -> bool:
+    """Read the actual state immediately before a single toggle. No click guess."""
+    ctrl=_walk_find(name,role,bbox,strict=True)
+    if ctrl is None or cancel.is_set():
+        return False
+    try:
+        pattern=ctrl.GetTogglePattern()
+        current=int(pattern.ToggleState) if pattern is not None else -1
+        if current not in (0,1) or cancel.is_set():
+            return False
+        if bool(current)!=desired:
+            pattern.Toggle()
+        return True
+    except Exception:
+        return False
+
+
 def set_value(name: str, role: str, bbox, text: str) -> bool:
     ctrl = _walk_find(name, role, bbox)
     if ctrl is None:

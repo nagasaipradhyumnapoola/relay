@@ -135,3 +135,39 @@ were 6/7 because reading was prematurely invalidated during fixture setup.
 Foreground-switch behaviour remains separately guarded and is not claimed
 as a guarantee of all cross-app cases. The release gate now uses the
 independently reset same-window fixture.
+
+
+## Relay v0.9.0 — goal-driven grounding and real multi-app acceptance
+
+The controller now routes high-confidence natural outcome requests to adaptive
+computer tasks, prioritizes changed controls, records grounded redacted action
+subjects, and uses compact semantic-only inference when a screenshot is unnecessary.
+A new voice task redirects active execution rather than waiting for the old goal.
+A task start invalidates prior screen reading. State-setting uses a strict UIA
+TogglePattern state check and verifies the desired final state; repeated requests
+are idempotent. Exact window titles and foreground handles are revalidated.
+
+Single explicitly described colored shapes can be located locally by connected
+components (no model inference) and still require the existing spoken approval
+and fresh pixel/window ownership checks. This route abstains on ambiguous
+components. Complex image understanding still uses the small local VLM.
+
+An exact sentence/paragraph/text transfer with a user-specified opening phrase
+and named open editor now derives capture, exact window switch, focus and insertion
+from the goal. It does not require a manual step-by-step recipe. Captured contents
+remain task-local; only the final observed insertion is reported as verified.
+Ambiguous destinations, missing text and higher-risk steps remain guarded.
+
+The release tests a real randomized browser canvas click, a real cross-process
+Edge-to-native-editor text transfer with independently recorded contents, and a
+model-directed two-stage browser sort with independent server events. The fixture
+editor is a separate native application, not Microsoft Notepad; real Notepad
+remains a separate optional case. The first two new real GUI cases and all seven
+eyes-free cases are release gates; actual model reasoning scores and any skips
+or failures are published rather than relabeled as passes.
+
+Skydive's December 14 launch and December 18 Windows availability:
+https://openai.com/index/meet-skydive/ . Its frontier multimodal model operates
+on streaming speech and screen input; Relay's bundled CPU Qwen3-VL 2B model
+cannot promise its breadth, speed or reliability. Independent OSWorld/Windows
+Agent Arena and blind-user hardware tests remain necessary. No parity is claimed.
