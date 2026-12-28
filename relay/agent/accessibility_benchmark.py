@@ -163,18 +163,21 @@ def run(report_path):
         # Independently decode the actual first PCM sample to ensure the output
         # is the intended content, not only a successful queue receipt.
         sample=oracle.samples[0] if oracle.samples else None
-        # The command recognizer is biased toward "Hey Relay"; disable that
-        # bias only while independently transcribing the actual reading PCM.
-        # Use easily distinguished words, and check all four facts in order.
-        prior_prompt=stt.prompt
-        try:
-            stt.prompt=None
-            transcript=stt.transcribe(np.frombuffer(pcm16(sample[1],sample[2]),dtype=np.int16).astype(np.float32)/32768) if sample else ""
-        finally:
-            stt.prompt=prior_prompt
+        # Independently decode the same delivered PCM with a content-oriented,
+        # unbiased wider beam rather than the greedy wake-word decoder. If the
+        # first decode is ambiguous, permit one alternate beam search on exactly
+        # the same samples (no resynthesis or expected-text hint). The full four
+        # facts must still be recovered in order by one single transcript.
         import re
         check=r"\bsun\s+is\s+bright\b.*\bsky\s+is\s+blue\b.*\bgrass\s+is\s+green\b.*\bhouse\s+is\s+white\b"
-        task("audible_content",bool(re.search(check,transcript.lower(),flags=re.S)),decoded_pcm=transcript)
+        pcm=np.frombuffer(pcm16(sample[1],sample[2]),dtype=np.int16).astype(np.float32)/32768 if sample else None
+        decodes=[]
+        for beam in (5,10):
+            transcript=stt.transcribe_content(pcm,beam_size=beam) if pcm is not None else ""
+            decodes.append({"beam":beam,"transcript":transcript})
+            if re.search(check,transcript.lower(),flags=re.S):
+                break
+        task("audible_content",bool(re.search(check,transcript.lower(),flags=re.S)),decoded_pcm=transcript,decodes=decodes)
         start=time.perf_counter()
         q.say("The old article must stop immediately. This sentence should not finish.",category="reader")
         q.say("Obsolete paragraph after the current reading.",category="reader")

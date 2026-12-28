@@ -87,7 +87,7 @@ def _components(mask):
     return groups.values()
 
 
-def locate(frame, target: Target) -> dict | None:
+def locate(frame, target: Target, *, detailed=False):
     """Return one high-confidence component center, or abstain. Never guess."""
     try:
         import numpy as np
@@ -125,7 +125,10 @@ def locate(frame, target: Target) -> dict | None:
                 if frame.point(x,y): matches.append((x,y))
         if len(matches)==1:
             x,y=matches[0]
-            return {"action":"visual_click","x":x,"y":y,"label":target.label}
+            result={"action":"visual_click","x":x,"y":y,"label":target.label}
+            return (result,"unique") if detailed else result
+        if len(matches)>1 and detailed:
+            return None,"ambiguous"
     except (ImportError, ValueError, KeyError, AttributeError):
         pass
-    return None
+    return (None,"unresolved") if detailed else None

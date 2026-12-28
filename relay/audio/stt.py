@@ -71,7 +71,18 @@ class WhisperSTT:
     def transcribe_command(self, audio: np.ndarray, language: str = "en") -> str:
         """Explicitly addressed speech needs no wake-word bias. A narrow beam
         improves short-command recognition without requiring an online model."""
-        return self._transcribe(audio, language, None, 2)
+        # A long goal needs accurate wording more than a tiny latency gain.
+        # Short control utterances retain the low-latency beam.
+        beam = 5 if audio is not None and len(audio) >= SAMPLE_RATE * 5 else 2
+        return self._transcribe(audio, language, None, beam)
+
+    def transcribe_content(self, audio: np.ndarray, language: str = "en", beam_size: int = 5) -> str:
+        """Unbiased, wider-beam offline recognition for full spoken content.
+
+        No expected text or command hint is supplied. The stronger decode is
+        useful for long dictation and independent acoustic acceptance checks.
+        """
+        return self._transcribe(audio, language, None, max(2, min(10, int(beam_size))))
 
     def _transcribe(self, audio, language, prompt, beam_size):
         if audio is None or len(audio) == 0:

@@ -171,3 +171,14 @@ https://openai.com/index/meet-skydive/ . Its frontier multimodal model operates
 on streaming speech and screen input; Relay's bundled CPU Qwen3-VL 2B model
 cannot promise its breadth, speed or reliability. Independent OSWorld/Windows
 Agent Arena and blind-user hardware tests remain necessary. No parity is claimed.
+
+
+The first v0.9.0 source run passed 7/7 eyes-free checks, but the extracted
+installer's first audio acceptance run passed only 6/7: the greedy offline ASR
+decoded “grass” as “brass” even though all navigation, reading handoff, stale
+content and overlap checks passed. Full content verification now uses unbiased
+wider-beam ASR on the same delivered PCM, with one alternative search beam if
+needed; no expected-text hint, no resynthesis, no partial-fact pass. Longer user
+goals also use a wider beam while short commands keep the low-latency path.
+The release still gates on all seven accessibility checks. Ambiguous matching
+visual shapes now stop for clarification instead of a second model guessing.

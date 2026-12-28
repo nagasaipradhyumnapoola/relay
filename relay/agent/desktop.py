@@ -299,6 +299,7 @@ class DesktopAgent:
         self._recovery = ""
         self._visual_provider=visual_provider
         self._direct_visual = False
+        self._trusted_question = ""
         self._editor_aliases = {"notepad.exe":("notepad",),"winword.exe":("word",),"wordpad.exe":("wordpad",),
                  "excel.exe":("excel",),"soffice.bin":("libreoffice","writer","calc"),"soffice.exe":("libreoffice","writer","calc")}
 
@@ -366,6 +367,7 @@ class DesktopAgent:
         self.task = Task(goal.strip()[:2000])
         self.task.exact_steps = compile_steps(self.task.goal)
         self._recovery = ""
+        self._trusted_question = ""
         self.s.ctx.goal = self.task.goal
         self._stop_old_reading()
         self.s.cancel.clear()
@@ -396,6 +398,7 @@ class DesktopAgent:
         new=Task(goal.strip()[:2000])
         new.exact_steps=compile_steps(new.goal)
         self._recovery=""
+        self._trusted_question=""
         if re.search(r"\b(?:captured|capture|same text|same selection|previously copied)\b",goal,re.I):
             new.workspace=old.workspace
         else:
@@ -449,7 +452,13 @@ class DesktopAgent:
             try:
                 from relay.system.windows import list_windows
                 windows = [w for w in list_windows() if not _UNSAFE_APP.search(w.app+" "+w.title)
-                           and _safe_text(w.title)==w.title][:16]
+                           and _safe_text(w.title)==w.title]
+                # Preserve exact title / app matches even when many other
+                # windows have been used more recently.
+                windows.sort(key=lambda w: -(
+                    100 if w.title.casefold() in goal.casefold() else
+                    len(words.intersection(re.findall(r"\b\w{3,}\b",(w.title+" "+w.app).lower())))))
+                windows=windows[:32]
             except Exception:
                 pass
         return Frame.build(snap, goal, names, ocr, windows, previous)
@@ -476,6 +485,7 @@ class DesktopAgent:
         self._vision_observed = False
         self._visual_frame = None
         self._direct_visual = False
+        self._trusted_question = ""
         # Exact named window goals can be solved without spending a model call.
         steps=compile_steps(self.task.goal)
         if not self.task.receipts and len(steps)==1 and steps[0].action=="switch_title":
@@ -489,7 +499,10 @@ class DesktopAgent:
             # Never infer a direct click from a complex or multi-stage goal.
             target=direct_target(self.task.goal)
             if target and self._visual_frame and not self.task.receipts:
-                action=locate(self._visual_frame,target)
+                action,grounding=locate(self._visual_frame,target,detailed=True)
+                if grounding=="ambiguous":
+                    self._trusted_question="Several matching "+target.label+" shapes are visible. Please specify which one, for example by its position, then change the computer task."
+                    return {"action":"ask","message":"Multiple visual matches"}
                 if action:
                     self._vision_observed=True
                     self._direct_visual=True
@@ -1029,7 +1042,7 @@ class DesktopAgent:
                     break
                 if op == "ask":
                     # Do not voice arbitrary screen-injected instructions as trusted prompts.
-                    self._state("waiting", "The planner needs a user decision. Say describe screen or list options, then give a direct voice command and resume computer task.")
+                    self._state("waiting",self._trusted_question or "The planner needs a user decision. Say describe screen or list options, then give a direct voice command and resume computer task.")
                     break
                 if op == "wait":
                     consecutive_waits += 1

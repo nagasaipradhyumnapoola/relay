@@ -145,3 +145,29 @@ def test_natural_outcome_tasks_route_to_adaptive_controller():
     assert parse("Switch to the open window titled Quarterly report.").kind==Kind.AGENT_TASK
     assert parse("Sort the list by date.").kind==Kind.AGENT_TASK
     assert parse("What is the capital of India?").kind==Kind.ASK
+
+
+def test_ambiguous_direct_visual_never_delegates_a_guess_to_model():
+    im=Image.new("RGB",(500,300),"white")
+    d=ImageDraw.Draw(im)
+    d.ellipse((40,70,130,160),fill="#087e83")
+    d.ellipse((320,70,410,160),fill="#087e83")
+    vf=VisualFrame(1,"app.exe","Canvas",(0,0,500,300),im,0)
+    s=NS(assistant=NS(router=NS(stream=Mock())),uses_local_ai=lambda:True,cancel=threading.Event())
+    a=DesktopAgent(s,visual_provider=lambda _:vf);a.task=Task("Visually click the teal circle")
+    assert a._decide(Frame.build(ScreenSnapshot(1,"app.exe","Canvas"),a.task.goal),None)["action"]=="ask"
+    assert "Several matching" in a._trusted_question
+    s.assistant.router.stream.assert_not_called()
+
+
+def test_long_voice_goals_use_unbiased_wider_beam():
+    import numpy as np
+    from relay.audio.stt import WhisperSTT,SAMPLE_RATE
+    stt=WhisperSTT()
+    stt._transcribe=Mock(return_value="decoded")
+    stt.transcribe_command(np.zeros(SAMPLE_RATE))
+    assert stt._transcribe.call_args.args[-2:]==(None,2)
+    stt.transcribe_command(np.zeros(SAMPLE_RATE*8))
+    assert stt._transcribe.call_args.args[-2:]==(None,5)
+    stt.transcribe_content(np.zeros(SAMPLE_RATE*8),beam_size=10)
+    assert stt._transcribe.call_args.args[-2:]==(None,10)
