@@ -194,3 +194,12 @@ the external disk/server/canvas oracles passed 4/4 attempted tasks; real Notepad
 was not observable and was skipped. The 361 Windows regressions passed, and
 the separate source eyes-free run passed 7/7; the fourth installer was held
 back because the initial read was incorrectly cancelled before narration.
+
+The fifth source preflight passed 4/4 attempted GUI cases and 364 regressions.
+The packaged reading-start correction succeeded (1.41s to initial article
+content), but the offline speech decoder misheard the navigation label, so
+the release was blocked. The recognizer now uses wider unbiased command
+search and a bounded same-audio navigation retry with current unique, allowed
+UIA labels as local vocabulary. Only an exact alternate recognition is used;
+no fuzzy target is executed. The compound parser no longer treats “next”
+inside a control name as a standalone command boundary.

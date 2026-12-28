@@ -7,6 +7,9 @@ on:
       - '.github/workflows/eyesfree-validation.yml'
       - 'relay/reading/**'
       - 'relay/session.py'
+      - 'relay/audio/**'
+      - 'relay/loop.py'
+      - 'relay/intent/**'
       - 'relay/skills.py'
       - 'relay/agent/accessibility_benchmark.py'
 permissions:

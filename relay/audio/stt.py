@@ -71,10 +71,15 @@ class WhisperSTT:
     def transcribe_command(self, audio: np.ndarray, language: str = "en") -> str:
         """Explicitly addressed speech needs no wake-word bias. A narrow beam
         improves short-command recognition without requiring an online model."""
-        # A long goal needs accurate wording more than a tiny latency gain.
-        # Short control utterances retain the low-latency beam.
-        beam = 5 if audio is not None and len(audio) >= SAMPLE_RATE * 5 else 2
-        return self._transcribe(audio, language, None, beam)
+        # Even a short command may contain a previously unheard control label.
+        # Prefer the wider unbiased search to losing a word in an action.
+        return self._transcribe(audio, language, None, 5)
+
+    def transcribe_navigation(self, audio, labels, language="en"):
+        """One contextual acoustic retry on the same PCM, with current UI
+        labels as vocabulary only. The caller must independently match the
+        newly decoded command to a unique visible control before dispatch."""
+        return self._transcribe(audio, language, None, 7, hotwords=", ".join(labels))
 
     def transcribe_content(self, audio: np.ndarray, language: str = "en", beam_size: int = 5) -> str:
         """Unbiased, wider-beam offline recognition for full spoken content.
@@ -84,7 +89,7 @@ class WhisperSTT:
         """
         return self._transcribe(audio, language, None, max(2, min(10, int(beam_size))))
 
-    def _transcribe(self, audio, language, prompt, beam_size):
+    def _transcribe(self, audio, language, prompt, beam_size, hotwords=None):
         if audio is None or len(audio) == 0:
             return ""
         audio = np.asarray(audio, dtype=np.float32)
@@ -95,6 +100,7 @@ class WhisperSTT:
             beam_size=beam_size,
             condition_on_previous_text=False,
             initial_prompt=prompt,
+            **({"hotwords":hotwords} if hotwords else {}),
         )
         return " ".join(s.text for s in segments).strip()
 

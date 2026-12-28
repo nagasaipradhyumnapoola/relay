@@ -166,7 +166,7 @@ def test_long_voice_goals_use_unbiased_wider_beam():
     stt=WhisperSTT()
     stt._transcribe=Mock(return_value="decoded")
     stt.transcribe_command(np.zeros(SAMPLE_RATE))
-    assert stt._transcribe.call_args.args[-2:]==(None,2)
+    assert stt._transcribe.call_args.args[-2:]==(None,5)
     stt.transcribe_command(np.zeros(SAMPLE_RATE*8))
     assert stt._transcribe.call_args.args[-2:]==(None,5)
     stt.transcribe_content(np.zeros(SAMPLE_RATE*8),beam_size=10)
@@ -209,3 +209,19 @@ def test_order_already_visible_is_not_repeated():
     state=replace(button("Current order: newest first"),role="Text")
     f=Frame.build(snap(1,button("Sort"),state),goal)
     assert action_for(goal,f,[])["action"]=="done"
+
+
+def test_contextual_click_retry_requires_exact_acoustic_alternative():
+    from relay.audio.navigation import click_target,nearby_labels,exact_retry
+    from relay.intent.compound import split_steps
+    original="Click Next, Artable."
+    labels=["Next article","Wrong article","Exit"]
+    target=click_target(original)
+    hints=nearby_labels(target,labels)
+    assert hints==("Next article",)
+    assert exact_retry(original,"Click next article.",hints)=="click Next article"
+    assert exact_retry(original,"Click wrong article.",hints)==original
+    assert nearby_labels("next article",labels)==()
+    assert nearby_labels(target,["Next article","Next article"])==()
+    assert split_steps(original) is None
+    assert split_steps("Read the page, next click Settings")==["Read the page","click Settings"]

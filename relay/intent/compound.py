@@ -35,7 +35,7 @@ _FREE_TEXT = {
     Kind.EMAIL,
 }
 _STRONG = re.compile(
-    r"\s*(?:,\s*)?\b(?:and then|then|after that|and after that|next)\b"
+    r"\s*(?:,\s*)?\b(?:and then|then|after that|and after that|next(?=\s*,?\s*(?:open|click|tap|press|read|type|write|save|search|go|switch|copy|paste|select|scroll|close|play|find|set|turn|tell|show)\b))\b"
     r"\s*,?\s*",
     re.I,
 )

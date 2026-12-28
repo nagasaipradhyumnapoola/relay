@@ -124,6 +124,29 @@ class Dispatcher:
     def busy(self) -> bool:
         return self._busy.is_set() or not self._q.empty()
 
+    def navigation_hints(self, text):
+        """Only same-window, unique, allowed native labels can inform an
+        explicit click's acoustic retry. No inferred click is executed."""
+        from relay.audio.navigation import click_target, nearby_labels
+        from relay.safety import Action
+        from relay.perception.semantic import ScreenSnapshot
+        target=click_target(text)
+        snap=getattr(self.session.worker,"live",None)
+        if not target or not isinstance(snap,ScreenSnapshot) or snap.dialogs:
+            return ()
+        if self.session.screen_scope()!=(snap.foreground_hwnd,snap.foreground_app,snap.foreground_title):
+            return ()
+        labels=[]
+        for e in snap.elements:
+            if (e.provenance!="uia" or e.role not in ("Button","Hyperlink","MenuItem","TabItem","ListItem")
+                    or not e.name or e.states.get("offscreen") or e.states.get("enabled") is False
+                    or e.states.get("is_password") or e.states.get("protected")):
+                continue
+            decision=self.session.engine.classify(Action("invoke",target_app=snap.foreground_app,target_label=e.name,target_role=e.role))
+            if decision.allowed and not decision.requires_confirmation:
+                labels.append(e.name)
+        return nearby_labels(target,labels)
+
     def submit(self, text: str) -> None:
         text = (text or "").strip()
         if not text:
@@ -225,6 +248,7 @@ class VoiceLoop:
             _send(text)
 
         self.dispatch = _dispatch
+        self._navigation_hints=getattr(getattr(dispatch,"__self__",None),"navigation_hints",None)
         # listening on/off (palette switch, "stop listening"); the talk key still works
         self.enabled = True
         self.stt = stt
@@ -486,6 +510,20 @@ class VoiceLoop:
             if prompted and callable(getattr(type(self.stt),"transcribe_command",None)):
                 decode=self.stt.transcribe_command
             text=decode(audio)
+            # If the explicit click's target sounds similar to a visible low-risk
+            # control, re-recognize the SAME audio with its UI vocabulary. This
+            # is not fuzzy execution: an exact alternative decode is required.
+            from relay.audio.navigation import exact_retry
+            refine=getattr(self.stt,"transcribe_navigation",None)
+            if (prompted and not self._open_mic() and self._navigation_hints and callable(refine)
+                    and epoch==self._utterance_epoch):
+                try:
+                    hints=self._navigation_hints(text)
+                    if hints:
+                        alternate=refine(audio,hints)
+                        text=exact_retry(text,alternate,hints)
+                except Exception:
+                    pass  # retain the original unbiased transcript
         except Exception as e:  # a bad decode must not kill the loop
             if epoch!=self._utterance_epoch:
                 return
