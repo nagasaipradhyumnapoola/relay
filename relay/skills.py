@@ -1713,33 +1713,37 @@ class Skills:
                 f"English rather than {lang.capitalize()}."
             )
         scope = self.s.screen_scope()
-        from relay.reading.attention import identity,changed
-        initial=identity(self.s.worker.observe_fresh(2.0))
+        from relay.reading.attention import content_revision
         title, body, probe = self._document_source()
-        current=identity(self.s.worker.observe_fresh(2.0))
-        # Single retry of a same-window transition. A click/refresh can change
-        # the document during the initial read; reacquire the latest content,
-        # never announce the old body or ask the user to repeat unnecessarily.
-        if scope == self.s.screen_scope() and changed(initial,current):
-            initial=current
-            title,body,probe=self._document_source()
-            current=identity(self.s.worker.observe_fresh(2.0))
-        if scope != self.s.screen_scope() or changed(initial,current):
-            self.say("The active tab changed. Say read the page again.")
+        if scope != self.s.screen_scope():
+            self.say("The active window changed. Say read the page again.")
             return
-        # A web document can briefly expose only its heading while the
-        # accessibility tree is populating. Try the same active-document
-        # provider twice, bounded, rather than start a misleading partial read.
-        if scope and probe and 0 < len(body.strip()) < 60:
-            for _ in range(2):
+        # The provider reads the active foreground document directly. An
+        # accessibility-tree snapshot can change IDs/tab labels even when
+        # that document has not changed, so it must not veto valid reading.
+        # Confirm against a second fresh full-document read instead. If text
+        # genuinely changes during acquisition, reacquire once and require
+        # a stable revision before speaking any of it.
+        if scope and probe and body:
+            stable=False
+            for attempt in range(3):
                 if self.s.screen_scope()!=scope:
                     break
-                time.sleep(.15)
-                candidate,ok=self.s.worker.run(probe,timeout=.65)
-                if ok and isinstance(candidate,str) and len(candidate.strip())>len(body.strip()):
-                    body=candidate
-                if len(body.strip())>=60:
+                if attempt and len(body.strip())<60:
+                    time.sleep(.15)
+                candidate,ok=self.s.worker.run(probe,timeout=.9)
+                if self.s.screen_scope()!=scope:
                     break
+                if not ok or not isinstance(candidate,str) or not candidate.strip():
+                    continue
+                same=content_revision(body)==content_revision(candidate)
+                body=candidate
+                if same and (len(body.strip())>=60 or attempt==2):
+                    stable=True
+                    break
+            if not stable:
+                self.say("The active document is still changing. Say read the page again.")
+                return
         if not body:
             probe=None
             self.say(

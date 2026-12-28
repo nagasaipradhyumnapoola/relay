@@ -183,3 +183,50 @@ def test_transient_uia_proxy_cannot_invalidate_same_foreground_read():
     assert s._reading_attention_changed(Attention(scope,(("Different tab","new"),),()))
     s.screen_scope=lambda:(11,"msedge.exe","Other")
     assert s._reading_attention_changed(Attention(scope,(("Article","new-proxy"),),()))
+
+
+def _mock_read_skill(bodies, scope_changes=False):
+    from types import SimpleNamespace as NS
+    from unittest.mock import Mock
+    from relay.skills import Skills
+    scope=(1,"msedge.exe","Article")
+    current=iter(bodies)
+    original=bodies[0]
+    observer=Mock(side_effect=AssertionError("transient UIA identities must not veto a direct read"))
+    s=NS(screen_scope=Mock(side_effect=([scope,scope,(2,"other.exe","Other")] if scope_changes else None),
+                           return_value=scope),
+         worker=NS(run=lambda getter,timeout:(getter(),True),observe_fresh=observer),
+         start_reading=Mock())
+    skill=Skills.__new__(Skills)
+    skill.s=s
+    skill.say=Mock()
+    skill._document_source=lambda:("Article",original,lambda:next(current))
+    return skill,s
+
+
+def test_initial_read_confirms_document_not_transient_uia_identity():
+    body="A long visible article about a green bird in a garden. This is the currently requested document."
+    skill,s=_mock_read_skill([body,body])
+    from types import SimpleNamespace
+    skill.k_read_all(SimpleNamespace(slots={}))
+    assert s.start_reading.call_args.args[0]==body
+
+
+def test_initial_read_reacquires_changed_same_title_body():
+    old="An old article describing the quiet river and a yellow boat. It must not be spoken after navigation."
+    new="A new article describing a snowy mountain and a green train. It must be spoken only after confirmation."
+    skill,s=_mock_read_skill([old,new,new])
+    from types import SimpleNamespace
+    # The first probe sees the new revision immediately after acquisition.
+    skill._document_source=lambda:("Article",old,lambda:next(revisions))
+    revisions=iter([new,new])
+    skill.k_read_all(SimpleNamespace(slots={}))
+    assert s.start_reading.call_args.args[0]==new
+
+
+def test_initial_read_does_not_speak_after_real_window_switch():
+    body="A long visible article about a green bird in a garden. This is the currently requested document."
+    skill,s=_mock_read_skill([body,body],scope_changes=True)
+    from types import SimpleNamespace
+    skill.k_read_all(SimpleNamespace(slots={}))
+    s.start_reading.assert_not_called()

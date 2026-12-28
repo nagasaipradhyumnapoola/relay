@@ -160,9 +160,9 @@ Ambiguous destinations, missing text and higher-risk steps remain guarded.
 
 The release tests a real randomized browser canvas click, a real cross-process
 Edge-to-native-editor text transfer with independently recorded contents, and a
-model-directed two-stage browser sort with independent server events. The fixture
+goal-directed two-stage browser sort with independent server events. The fixture
 editor is a separate native application, not Microsoft Notepad; real Notepad
-remains a separate optional case. The first two new real GUI cases and all seven
+remains a separate optional case. All three new real GUI cases and all seven
 eyes-free cases are release gates; actual model reasoning scores and any skips
 or failures are published rather than relabeled as passes.
 
@@ -182,3 +182,15 @@ needed; no expected-text hint, no resynthesis, no partial-fact pass. Longer user
 goals also use a wider beam while short commands keep the low-latency path.
 The release still gates on all seven accessibility checks. Ambiguous matching
 visual shapes now stop for clarification instead of a second model guessing.
+
+Two isolated Windows runs exposed transient browser provider identities during
+both initial reading acquisition and ongoing narration. The real foreground
+window and independently refreshed full document revisions now govern both
+stages; changing UIA proxy labels request a content recheck, not an automatic
+cancellation. The goal-directed sorting skill derives chronological/alphabetical
+direction from user intent, resolves only unique native sort controls, and
+checks the displayed final order. In the fourth release source preflight,
+the external disk/server/canvas oracles passed 4/4 attempted tasks; real Notepad
+was not observable and was skipped. The 361 Windows regressions passed, and
+the separate source eyes-free run passed 7/7; the fourth installer was held
+back because the initial read was incorrectly cancelled before narration.

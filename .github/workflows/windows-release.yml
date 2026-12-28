@@ -108,7 +108,7 @@ jobs:
             & "$extract/relay-cli.exe" $arg
             if ($LASTEXITCODE -ne 0) { throw "Packaged Relay failed $arg" }
           }
-      - name: Test actual offline voice, unbiased reading-content decoding and live page handoff
+      - name: Test actual offline voice and content-confirmed live page handoff
         shell: pwsh
         timeout-minutes: 12
         run: |
