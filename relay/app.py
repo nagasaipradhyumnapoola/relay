@@ -183,6 +183,8 @@ class RelayApp:
                 on_quit=self._quit_requested,
                 on_accessibility=lambda: self.dispatcher.submit("toggle visually impaired mode"),
                 accessibility_enabled=lambda: self.session.accessibility_mode,
+                on_auto_narration=lambda: self.dispatcher.submit("toggle automatic screen narration"),
+                auto_narration_status=lambda: "on" if self.session.screen_narration_enabled else "paused" if self.session.auto_narration else "off",
                 on_settings=self._save_ai_settings,
                 settings_provider=lambda: self.session.store.get_pref("ai_provider", default="local"),
             )
@@ -302,6 +304,8 @@ class RelayApp:
                 on_quit=self._quit_requested,
                 on_accessibility=lambda: self.dispatcher.submit("toggle visually impaired mode"),
                 accessibility_enabled=lambda: self.session.accessibility_mode,
+                on_auto_narration=lambda: self.dispatcher.submit("toggle automatic screen narration"),
+                auto_narration_status=lambda: "on" if self.session.screen_narration_enabled else "paused" if self.session.auto_narration else "off",
                 on_settings=self._save_ai_settings,
                 settings_provider=lambda: self.session.store.get_pref("ai_provider", default="local"),
             )

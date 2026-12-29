@@ -63,6 +63,7 @@ class Kind:
     SPELL = "spell"
     SET_MODE = "set_mode"
     ACCESSIBILITY_MODE = "accessibility_mode"
+    AUTO_NARRATION = "auto_narration"
     AGENT_TASK = "agent_task"
     AGENT_STATUS = "agent_status"
     AGENT_RESUME = "agent_resume"
@@ -711,6 +712,15 @@ def parse(utterance: str) -> Intent:
     if "emergency" in low:
         return I(Kind.CONTROL, command=Command.EMERGENCY_STOP)
 
+    auto = r"(?:automatic (?:screen )?narration|auto (?:screen )?narration|auto read(?:ing)?|screen narration|automatic screen reading)"
+    if re.fullmatch(r"(?:enable|turn on|switch on|start) (?:the )?" + auto, low) or re.fullmatch(auto + r" (?:on|enabled)", low):
+        return I(Kind.AUTO_NARRATION, state="on")
+    if re.fullmatch(r"(?:disable|turn off|switch off|stop) (?:the )?" + auto, low) or re.fullmatch(auto + r" (?:off|disabled)", low):
+        return I(Kind.AUTO_NARRATION, state="off")
+    if re.fullmatch(r"(?:toggle|switch) (?:the )?" + auto, low):
+        return I(Kind.AUTO_NARRATION, state="toggle")
+    if re.fullmatch(r"(?:is |what is |what's )?" + auto + r"(?: status| on)?", low):
+        return I(Kind.AUTO_NARRATION, state="status")
     access = r"(?:visually impaired|blind|accessibility|low vision)(?: mode)?"
     m = re.fullmatch(r"(?:enable|activate|turn on|switch on|start) (?:the )?" + access, low)
     if m or re.fullmatch(access + r" (?:on|enabled)", low):

@@ -159,8 +159,38 @@ def run(report_path):
             ended=[e[3]-switch for e in events if e[0]=="play_end" and e[1]=="reader" and "Amber article" in e[2] and not e[4].get("completed")]
             session.set_blind(False)
             return stopped and blue and not stale and not overlap,{"old_stopped":stopped,"new_started":blue,"stale_after_switch":stale,"overlap":bool(overlap),"stop_latency_seconds":round(ended[0],3) if ended else None}
+        def auto_narration():
+            from relay.audio import WhisperSTT
+            from relay.agent.accessibility_benchmark import pcm16
+            from relay.loop import Dispatcher,VoiceLoop
+            from relay.core import EventBus
+            from relay.narration.policy import Priority
+            session.set_blind(True);session.stop_speaking()
+            bus=EventBus();heard=[];bus.subscribe("voice.heard",lambda e:heard.append(e.data.get("text","")))
+            dispatcher=Dispatcher(session);tts=MacTTS()
+            voice=VoiceLoop(dispatcher.submit,stt=WhisperSTT(),speech=speech,bus=bus,threaded=False,interrupt=session.stop_speaking);voice.headphones=True
+            def command(text):
+                a,sr=tts.synth_to_array(text);voice.on_utterance(pcm16(a,sr),True)
+            try:
+                command("Screen narration off")
+                off=wait_for(lambda:session.accessibility_mode and not session.screen_narration_enabled,10)
+                speech.wait_idle(8);at=time.perf_counter()
+                snap=fresh();targets=[e for e in snap.elements if e.name=="Article A" and e.role=="Button"]
+                ref=session.worker.target(targets[0],snap.foreground_hwnd) if len(targets)==1 else None
+                clicked=bool(ref and native.ax_act(ref[1],"AXPress") and wait_for(lambda:read("reading").get("article")=="A",4))
+                # Give the real foreground watcher time to observe the new article.
+                wait_for(lambda:False,1.4)
+                session.say("Unrequested screen change.",Priority.FOCUS,category="ambient")
+                command("Read the page")
+                requested=wait_for(lambda:any(e[0]=="play_start" and e[1]=="reader" and e[3]>=at and "Amber article" in e[2] for e in events),10)
+                ambient=sum(e[0]=="play_start" and e[1]=="ambient" and e[3]>=at for e in events)
+                session.stop_speaking();command("Screen narration on")
+                on=wait_for(lambda:session.accessibility_mode and session.screen_narration_enabled,10)
+                return off and clicked and requested and not ambient and on and not overlap,{"disabled_while_blind":off,"native_click":clicked,"explicit_read":requested,"ambient_starts":ambient,"restored":on,"recognized_commands":heard}
+            finally:
+                dispatcher.stop();session.stop_speaking()
         try:
-            for name,fn in [("cross_application",cross),("sort",sort),("visual",visual),("adaptive_two_step",settings),("native_stale_target_recovery",recovery),("current_document_reading",reading)]:
+            for name,fn in [("cross_application",cross),("sort",sort),("visual",visual),("adaptive_two_step",settings),("native_stale_target_recovery",recovery),("current_document_reading",reading),("independent_auto_narration_toggle",auto_narration)]:
                 run_case(name,fn)
         finally:
             session.close()

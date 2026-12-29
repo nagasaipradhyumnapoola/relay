@@ -274,6 +274,20 @@ def run(report_path):
                  invalidation_ms=round((invalidated-changed_at)*1000,1) if cleared else None,
                  old_parts_started_after_grace=len(stale_after),
                  old_read_started=bool(old_started),reading_events=[e for e in reading_events if e["at"]>=old],recent_output=[{"category":e[1],"text":e[2]} for e in oracle.started(after=old)])
+            session.stop_speaking();q.wait_idle(3)
+            command("Screen narration off.")
+            off=wait_for(lambda:session.accessibility_mode and not session.screen_narration_enabled,8)
+            q.wait_idle(5);at=time.perf_counter()
+            from relay.narration.policy import Priority
+            session.runner.say("Unrequested screen change.",Priority.FOCUS,category="ambient")
+            read_at=command("Read the page.")
+            current=wait_for(lambda:[e for e in oracle.started("reader",read_at) if "mountain" in e[2].lower()],18)
+            ambient=oracle.started("ambient",at)
+            session.stop_speaking();q.wait_idle(3)
+            command("Screen narration on.")
+            on=wait_for(lambda:session.accessibility_mode and session.screen_narration_enabled,8)
+            task("independent_auto_narration_toggle",bool(off and on and current and not ambient and oracle.peak==1),
+                 disabled_while_blind=bool(off),explicit_read=bool(current),ambient_starts=len(ambient),restored=bool(on),recognized_commands=heard[-3:])
             if dispatcher:dispatcher.stop();dispatcher=None
             if session:session.close();session=None
             if browser and browser.poll() is None:

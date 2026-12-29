@@ -58,6 +58,8 @@ class Palette:
         on_quit: Callable[[], None],
         on_accessibility: Callable[[], None] | None = None,
         accessibility_enabled: Callable[[], bool] | None = None,
+        on_auto_narration=None,
+        auto_narration_status=None,
         on_settings=None,
         settings_provider=None,
     ) -> None:
@@ -65,6 +67,8 @@ class Palette:
         self._on_toggle, self._on_talk, self._on_quit = on_toggle, on_talk, on_quit
         self._on_accessibility = on_accessibility
         self._accessibility_enabled = accessibility_enabled or (lambda: False)
+        self._on_auto_narration = on_auto_narration
+        self._auto_narration_status = auto_narration_status or (lambda: "off")
         self._on_settings = on_settings
         self._settings_provider = settings_provider or (lambda: "local")
         self._q: "queue.Queue[tuple[str, str]]" = queue.Queue()
@@ -153,6 +157,7 @@ class Palette:
 
         toggle = button("Off", self._on_toggle, 4)
         access = button("Blind: on", self._on_accessibility, 10) if self._on_accessibility else None
+        auto = button("Auto-read: off", self._on_auto_narration, 15) if self._on_auto_narration else None
         button("Talk", self._on_talk, 5)
         if self._on_settings:
             from relay.ui.settings import open_settings
@@ -241,6 +246,8 @@ class Palette:
                     access.configure(text="Blind: on" if self._accessibility_enabled() else "Blind: off")
                 except Exception:
                     pass
+            if auto is not None:
+                auto.configure(text="Auto-read: " + self._auto_narration_status())
             try:
                 root.after(150, tick)
             except Exception:

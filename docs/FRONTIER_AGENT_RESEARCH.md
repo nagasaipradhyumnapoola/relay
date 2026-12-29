@@ -296,3 +296,8 @@ The isolated Intel source run passed 18 native adapter regressions and all seven
 ### Published Apple Silicon Mac 0.9.2
 
 The Apple Silicon package passed offline speech/model/AX and native menu checks, all 6 independent native desktop cases and 3 dialogue cases. Cross-app transfer: 2.08 s; sorting: 1.0 s; visual click: 1.92 s; two-stage native navigation: 0.77 s; stale-target recovery: 1.0 s; old-document speech cancellation: 242 ms. Warm contextual reply: 1.625 s; first answer: 3.439 s. No stale chunks or overlapping Relay audio in these tests. CPU-only model reasoning still took 42.818 seconds for the two synthetic model-only steps. Scope is hosted native fixture and timed PCM, not a blind-user study or frontier parity. https://github.com/nagasaipradhyumnapoola/relay/releases/tag/mac-v0.9.2
+
+
+### Independent automatic narration candidate (Windows 0.9.2 / Mac 0.9.3)
+
+Separates passive screen narration from accessibility and perception. Screen narration off cancels ambient speech and invalidates its generation; explicit reading, dialogue, required confirmations and native input remain enabled. Visible palette/menu control, persisted preference and voice commands are provided. Both native release pipelines now require an additional real voice toggle/current-reading acceptance case. 85 targeted local regressions passed under a Linux compatibility shim; native package publication remains gated. No general Skydive equivalence claim.

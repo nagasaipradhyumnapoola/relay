@@ -70,6 +70,7 @@ _MEMORY_KINDS = {
 _ACCESS_KINDS = {
     Kind.SET_MODE,
     Kind.ACCESSIBILITY_MODE,
+    Kind.AUTO_NARRATION,
     Kind.READ_DIALOG,
     Kind.NEXT_ELEMENT,
     Kind.PREV_ELEMENT,
@@ -189,7 +190,9 @@ class Session:
         )
         self.verifier = Verifier(self.worker, self.journal)
         self.accessibility_mode = self.store.get_pref("visually_impaired_mode", default="1") == "1"
+        self.auto_narration = self.store.get_pref("auto_screen_narration", default="1") == "1"
         self.narration_mode = self.store.get_pref("narration_mode", default="guided" if self.accessibility_mode else "quick")
+        self._ambient_epoch = 0
         self._ambient_last = 0.0
         self._ambient_signature = ""
         from relay.agent.desktop import DesktopAgent
@@ -208,7 +211,7 @@ class Session:
             mode=self.narration_mode,
             ocr=self.ocr,
         )
-        self.runner.screen_narration = self.accessibility_mode
+        self.runner.screen_narration = self.screen_narration_enabled
         self._reading_scope = None
         self._reading_attention = None
         self._reading_watch_stop = None
@@ -258,7 +261,7 @@ class Session:
                     self.ctx.references.clear()
                     self.ctx.last_ref_key = None
                     self.skills._last_list = None
-                if (not self.accessibility_mode or self.dictation or self._in_steps or getattr(self.runner,"acting",False)
+                if (not self.screen_narration_enabled or self.dictation or self._in_steps or getattr(self.runner,"acting",False)
                         or getattr(self, "_answering", False) or snap is None or old is None):
                     return
                 from relay.narration.delta import diff
@@ -290,9 +293,9 @@ class Session:
                     if msg == self._ambient_signature:
                         return
                     self._ambient_signature, self._ambient_last = msg, now
-                    scope=self.screen_scope()
+                    scope=self.screen_scope();epoch=self._ambient_epoch
                     self.runner.say(msg, pol.Priority.CONFIRMATION if critical else pol.Priority.FOCUS,
-                                    valid=lambda: self.accessibility_mode and self.screen_scope()==scope)
+                                    category="ambient", valid=lambda: self.screen_narration_enabled and self._ambient_epoch==epoch and self.screen_scope()==scope)
 
             self.bus.subscribe("perception.change", _on_perception_change)
 
@@ -678,9 +681,28 @@ class Session:
             self.runner.batch_mode=old_batch
         return results
 
+    @property
+    def screen_narration_enabled(self):
+        return self.accessibility_mode and getattr(self, "auto_narration", True)
+
+    def set_auto_narration(self, enabled: bool):
+        self.auto_narration = bool(enabled)
+        self._ambient_epoch = getattr(self,"_ambient_epoch",0)+1
+        self.runner.screen_narration = self.screen_narration_enabled
+        self._ambient_signature = ""
+        self._last_snapshot = self.worker.live
+        if self.speech is not None and hasattr(self.speech, "cancel_categories"):
+            self.speech.cancel_categories("ambient")
+        self.store.set_pref("auto_screen_narration", "1" if enabled else "0")
+        self._emit("accessibility.narration", {"enabled": self.auto_narration, "active": self.screen_narration_enabled})
+        self.say("Automatic screen narration is on." if self.screen_narration_enabled else
+                 "Automatic screen narration is paused while blind mode is off." if enabled else
+                 "Automatic screen narration is off. I can still see the screen and read it when asked.", _REQ)
+
     def set_accessibility_mode(self, enabled: bool):
         self.accessibility_mode = bool(enabled)
-        self.runner.screen_narration = bool(enabled)
+        self._ambient_epoch = getattr(self,"_ambient_epoch",0)+1
+        self.runner.screen_narration = self.screen_narration_enabled
         # Flush pending screen speech and discard the old reading cursor immediately.
         if not enabled:
             self._answer_cancel.set()
@@ -703,7 +725,7 @@ class Session:
             self.narration_mode = self.runner.mode = "quick"
         self.store.set_pref("narration_mode", self.narration_mode)
         self._emit("accessibility.mode", {"enabled": self.accessibility_mode})
-        self.say("Visually impaired mode is on. I will announce screen changes, dialogs, and task progress."
+        self.say(("Visually impaired mode is on. I will announce screen changes, dialogs, and task progress." if self.screen_narration_enabled else "Visually impaired mode is on. Automatic screen narration is off; ask me to read when needed.")
                  if enabled else "Visually impaired mode is off. Voice commands and required confirmations still work.", _REQ)
 
     def uses_local_ai(self):
@@ -856,7 +878,7 @@ class Session:
                 return self._handle_agent(early)
             if early.kind == Kind.WORKFLOW_RESUME:
                 return self.resume_workflow()
-            if early.kind == Kind.ACCESSIBILITY_MODE:
+            if early.kind in (Kind.ACCESSIBILITY_MODE, Kind.AUTO_NARRATION):
                 return self._handle_access(early)
             from relay.intent.compound import split_steps
 
@@ -1257,6 +1279,12 @@ class Session:
                 self.say("Visually impaired mode is " + ("on." if self.accessibility_mode else "off."), _REQ)
             else:
                 self.set_accessibility_mode(not self.accessibility_mode if state == "toggle" else state == "on")
+        elif k == Kind.AUTO_NARRATION:
+            state = s.get("state", "status")
+            if state == "status":
+                self.say("Automatic screen narration is " + ("on." if self.screen_narration_enabled else "off."), _REQ)
+            else:
+                self.set_auto_narration(not self.auto_narration if state == "toggle" else state == "on")
         elif k == Kind.SET_MODE:
             mode = s["mode"]
             self.narration_mode = mode

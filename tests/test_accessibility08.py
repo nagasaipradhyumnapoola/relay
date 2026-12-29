@@ -230,3 +230,44 @@ def test_initial_read_does_not_speak_after_real_window_switch():
     from types import SimpleNamespace
     skill.k_read_all(SimpleNamespace(slots={}))
     s.start_reading.assert_not_called()
+
+def test_auto_narration_voice_commands_do_not_trigger_pc_actions():
+    from relay.intent import parse, Kind
+    for text,state in [("Screen narration off.","off"),("turn on automatic screen narration","on"),
+                       ("toggle auto reading","toggle"),("automatic screen narration status","status")]:
+        intent=parse(text)
+        assert intent.kind==Kind.AUTO_NARRATION and intent.get("state")==state
+    assert parse("read the page").kind!=Kind.AUTO_NARRATION
+
+def test_screen_narration_only_mutes_ambient_not_requested_or_safety():
+    from relay.planner.runner import TransparentRunner
+    from relay.narration.policy import Priority
+    h=Harness()
+    try:
+        runner=object.__new__(TransparentRunner)
+        runner.mode="guided";runner.screen_narration=False;runner._speak=h.q.say;runner.bus=None;runner.batch_mode=False
+        runner.say("Unrequested change",Priority.FOCUS)
+        runner.say("Unrequested delta",Priority.TASK,category="ambient")
+        runner.say("Read on request",Priority.REQUESTED)
+        assert h.q.wait_idle(3)
+        runner.say("Permission required",Priority.CONFIRMATION)
+        assert h.q.wait_idle(3)
+        assert h.started()==["Read on request","Permission required"]
+        assert h.peak==1
+    finally:h.q.shutdown()
+
+def test_windows_auto_narration_persisted_independently():
+    from relay.session import Session
+    from types import SimpleNamespace as NS
+    from unittest.mock import Mock
+    s=object.__new__(Session);s.accessibility_mode=True;s.auto_narration=True;s.runner=NS(screen_narration=True)
+    s.speech=Mock();s.store=Mock();s.worker=NS(live=None);s.reader=Mock();s.say=Mock();s._emit=Mock()
+    s.set_auto_narration(False)
+    assert s.accessibility_mode and not s.screen_narration_enabled and not s.runner.screen_narration
+    s.speech.cancel_categories.assert_called_once_with("ambient")
+    s.reader.clear.assert_not_called()
+    s.store.set_pref.assert_called_with("auto_screen_narration","0")
+    s.set_auto_narration(True)
+    assert s.screen_narration_enabled
+    s.accessibility_mode=False
+    assert not s.screen_narration_enabled

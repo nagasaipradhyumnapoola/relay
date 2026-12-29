@@ -25,3 +25,6 @@ Open the DMG, drag Relay into Applications, and grant the operating system's Acc
 Source on macOS: use Python 3.12, install `packaging/mac-requirements.txt`, install Relay with `pip install -e .`, run `python packaging/fetch_mac_models.py` once, then `python -m relay`. User installers bundle these assets.
 
 The shared planner is not a claim of frontier-agent parity. Hosted Mac validation measures the actual packaged model and acoustic loop; access to a live native UI requires system permissions and independent human usability trials remain necessary.
+
+
+**Quiet screen control (next installer candidate):** use the Auto-read button or say “screen narration off/on” to toggle automatic screen descriptions independently of blind mode. Relay still perceives and controls the current app and speaks explicit reading, answers and safety confirmations. The setting is saved locally; the built-in model has no service usage quota. New packaged releases require native test gates.

@@ -81,6 +81,7 @@ class MacSession:
         self._step_failed=False;self._in_steps=False;self._from_assistant=False
         self.dictation=False;self.settings=settings
         self.accessibility_mode=bool(settings.get("blind",True)) if settings else True
+        self.auto_narration=bool(settings.get("auto_screen_narration",True)) if settings else True
         self.runner=NS(say=self.say,batch_mode=False,screen_reader=False)
         self.local_runtime=LocalRuntime();self.external_route=None
         self.assistant=NS(router=LazyRouter(self.local_runtime,self))
@@ -104,10 +105,13 @@ class MacSession:
         return list(entries.values())
     def _emit(self,kind,data):
         self.bus.emit(kind,**data)
-    def say(self,text,priority=pol.Priority.REQUESTED,category=None):
+    def say(self,text,priority=pol.Priority.REQUESTED,category=None,valid=None):
+        if (category=="ambient" or priority in (pol.Priority.BACKGROUND,pol.Priority.FOCUS)) and not self.screen_narration_enabled:return
         if text and (self.accessibility_mode or priority not in (pol.Priority.BACKGROUND,pol.Priority.FOCUS,pol.Priority.TASK)):
             self._last_said=str(text)
-            self.speech.say(str(text),category=category or ("ambient" if priority==pol.Priority.BACKGROUND else "task" if priority==pol.Priority.TASK else "requested"))
+            kwargs={"category":category or ("ambient" if priority==pol.Priority.BACKGROUND else "task" if priority==pol.Priority.TASK else "requested")}
+            if valid is not None:kwargs["valid"]=valid
+            self.speech.say(str(text),**kwargs)
             self._emit("narration.say",{"text":str(text)})
     def screen_scope(self):
         w=n.foreground();return (w.hwnd,w.app,w.title) if w else None
@@ -137,6 +141,17 @@ class MacSession:
         self._answer_cancel.set()
         self._invalidate_screen_reading(reason="interrupted")
         self.speech.interrupt()
+    @property
+    def screen_narration_enabled(self):
+        return self.accessibility_mode and getattr(self,"auto_narration",True)
+    def set_auto_narration(self,enabled):
+        self.auto_narration=bool(enabled);self._attention_epoch+=1
+        self.speech.cancel_categories("ambient")
+        if self.settings:self.settings.set("auto_screen_narration",self.auto_narration)
+        self._emit("accessibility.narration",{"enabled":self.auto_narration,"active":self.screen_narration_enabled})
+        self.say("Automatic screen narration is on." if self.screen_narration_enabled else
+                 "Automatic screen narration is paused while blind mode is off." if enabled else
+                 "Automatic screen narration is off. I can still see the screen and read it when asked.")
     def set_blind(self,enabled):
         self._attention_epoch+=1
         self.accessibility_mode=bool(enabled)
@@ -144,9 +159,14 @@ class MacSession:
             self.stop_speaking();self.speech.cancel_categories("ambient","progress","reader")
         if self.settings:self.settings.set("blind",bool(enabled))
         self._emit("accessibility.mode",{"enabled":self.accessibility_mode})
-        self.say("Blind mode is on. I will announce changes and actions." if enabled else "Blind mode is off. I will only speak when requested or a decision is needed.")
+        self.say(("Blind mode is on. I will announce changes and actions." if self.screen_narration_enabled else "Blind mode is on. Automatic screen narration is off; ask me to read when needed.") if enabled else "Blind mode is off. I will only speak when requested or a decision is needed.")
     def _handle_access(self,intent):
         state=intent.get("state")
+        from relay.intent import Kind
+        if intent.kind==Kind.AUTO_NARRATION:
+            if state=="status":self.say("Automatic screen narration is "+("on" if self.screen_narration_enabled else "off"))
+            else:self.set_auto_narration(not self.auto_narration if state=="toggle" else state=="on")
+            return
         if state=="status":self.say("Blind mode is "+("on" if self.accessibility_mode else "off"))
         else:self.set_blind(not self.accessibility_mode if state=="toggle" else state=="on")
     def _handle_agent(self,intent):
@@ -192,7 +212,7 @@ class MacSession:
         while not self._closed.wait(.65):
             if epoch!=self._attention_epoch:
                 prior=None;epoch=self._attention_epoch
-            if not self.accessibility_mode or self._in_steps or self.reader.reading or self.desktop_agent.active or self._answering:
+            if not self.screen_narration_enabled or self._in_steps or self.reader.reading or self.desktop_agent.active or self._answering:
                 prior=None;continue
             try:
                 snap=self.worker.observe_fresh()
@@ -202,7 +222,7 @@ class MacSession:
                         # Unspoken old observations must not be played after a window change.
                         self.speech.cancel_categories("ambient")
                         scope=(snap.foreground_hwnd,snap.foreground_app,snap.foreground_title)
-                        self.speech.say(" ".join(lines[:2]),category="ambient",valid=lambda scope=scope,epoch=epoch:self.accessibility_mode and self._attention_epoch==epoch and self.screen_scope()==scope)
+                        self.speech.say(" ".join(lines[:2]),category="ambient",valid=lambda scope=scope,epoch=epoch:self.screen_narration_enabled and self._attention_epoch==epoch and self.screen_scope()==scope)
                 if snap:prior=snap
             except Exception:pass
     def _open(self,name):
@@ -342,7 +362,7 @@ class MacSession:
             self._pending=None
         from relay.intent import parse,Kind
         intent=parse(raw)
-        if intent.kind==Kind.ACCESSIBILITY_MODE:self._handle_access(intent);return []
+        if intent.kind in (Kind.ACCESSIBILITY_MODE,Kind.AUTO_NARRATION):self._handle_access(intent);return []
         if intent.kind==Kind.CONTROL:
             from relay.audio.wake import Command
             cmd=intent.get("command")
@@ -379,7 +399,7 @@ class MacSession:
             self._quit_requested=True
             self.stop_speaking();self.cancel.set();return []
         if intent.kind==Kind.HELP:
-            self.say("Say Relay, then read the page, describe screen, list links, click a named control, or tell me a multi-step computer task. Say blind mode on or off, stop speaking, cancel computer task, or resume computer task. Ask me questions naturally.")
+            self.say("Say Relay, then read the page, describe screen, list links, click a named control, or tell me a multi-step computer task. Say blind mode on or off, automatic screen narration on or off, stop speaking, cancel computer task, or resume computer task. Ask me questions naturally.")
             return []
         from relay.intent.dialogue import is_dialogue
         if is_dialogue(raw,intent.kind):

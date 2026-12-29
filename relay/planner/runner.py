@@ -159,7 +159,8 @@ class TransparentRunner:
         category: str | None = None,
         valid=None,
     ) -> None:
-        if not text or not pol.should_speak(priority, self.mode):
+        if (not text or not pol.should_speak(priority, self.mode)
+                or (not getattr(self,"screen_narration",True) and (category == "ambient" or priority in (pol.Priority.FOCUS, pol.Priority.BACKGROUND)))):
             return
         self.last_said = text
         done_evt = threading.Event() if wait else None
@@ -328,7 +329,7 @@ class TransparentRunner:
             self.say(f"That didn't work: {_human(outcome.detail)}.", pol.Priority.CRITICAL)
             state = "failed"
         if self.screen_narration and deltas:
-            self.say(" ".join(deltas[:2]),category="progress")
+            self.say(" ".join(deltas[:2]),category="ambient",valid=lambda: self.screen_narration)
         return StepResult(desc, state, outcome.detail if outcome else detail, deltas)
 
     # --- actions ---

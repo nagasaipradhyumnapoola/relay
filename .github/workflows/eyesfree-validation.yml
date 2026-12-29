@@ -47,7 +47,7 @@ jobs:
           python -m relay --accessibility-benchmark ACCESSIBILITY_RESULTS.json
           if ($LASTEXITCODE -ne 0) { throw "Benchmark runner failed" }
           $result = Get-Content ACCESSIBILITY_RESULTS.json -Raw | ConvertFrom-Json
-          if ($result.passed -ne 7 -or $result.attempted -ne 7) { throw "Not all eyes-free checks passed: $($result.passed)/$($result.attempted)" }
+          if ($result.passed -ne 8 -or $result.attempted -ne 8) { throw "Not all eyes-free checks passed: $($result.passed)/$($result.attempted)" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

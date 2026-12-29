@@ -93,7 +93,7 @@ jobs:
         run: |
           python packaging/build_mac_benchmark.py
           dist/Relay.app/Contents/MacOS/Relay --mac-live-benchmark "release/mac-${{ matrix.arch }}-live-validation.json"
-          python -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["passed"] == 6 and r["attempted"] == 6' "release/mac-${{ matrix.arch }}-live-validation.json"
+          python -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["passed"] == 7 and r["attempted"] == 7' "release/mac-${{ matrix.arch }}-live-validation.json"
       - name: Verify packaged voice conversation, follow-up and interruption
         timeout-minutes: 10
         env:

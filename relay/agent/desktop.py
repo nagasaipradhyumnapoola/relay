@@ -610,14 +610,20 @@ class DesktopAgent:
     def _narrate_delta(self, before, after, activity):
         from relay.narration.delta import diff
         self.s.ctx.last_narrated = after
-        if not getattr(self.s, "accessibility_mode", True):
+        if not getattr(self.s, "screen_narration_enabled", getattr(self.s, "accessibility_mode", True)):
             return
         lines = diff(before, after, context=self.s.ctx, activity=activity)
         if getattr(getattr(self.s,"runner",None),"screen_reader",False) is True:
             lines=[x for x in lines if x.startswith("A dialog opened")]
         message=" ".join(line for line in lines[:2] if not looks_sensitive(line))
         if message:
-            self._say(message,pol.Priority.TASK)
+            runner = getattr(self.s, "runner", None)
+            if runner is not None and hasattr(runner, "say"):
+                epoch=getattr(self.s,"_ambient_epoch",getattr(self.s,"_attention_epoch",0))
+                runner.say(message, pol.Priority.TASK, category="ambient",
+                           valid=lambda: getattr(self.s, "screen_narration_enabled", getattr(self.s, "accessibility_mode", True)) and getattr(self.s,"_ambient_epoch",getattr(self.s,"_attention_epoch",0))==epoch)
+            else:
+                self._say(message,pol.Priority.TASK)
 
     def _safe_native(self, command, label):
         """Delegate a narrow, already-gated local skill, not arbitrary model commands."""

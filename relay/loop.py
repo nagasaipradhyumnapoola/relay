@@ -161,7 +161,7 @@ class Dispatcher:
             except Exception as e:
                 log.warning("task status failed: %s",type(e).__name__)
             return
-        if intent.kind == Kind.ACCESSIBILITY_MODE and intent.get("state") != "status":
+        if intent.kind in (Kind.ACCESSIBILITY_MODE, Kind.AUTO_NARRATION) and intent.get("state") != "status":
             try:
                 self.session._handle_access(intent)
             except Exception as e:

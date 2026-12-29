@@ -210,3 +210,22 @@ def test_mac_navigation_hierarchy_no_model_needed():
     f=Frame.build(snap(element(name="Keyboard accessibility")),goal)
     result=a._decide(f,None)
     assert f.controls[result["target"]].name=="Keyboard accessibility"
+
+def test_mac_auto_narration_mutes_only_ambient():
+    from relay.narration.policy import Priority
+    from relay.intent import parse
+    s=object.__new__(MacSession);s.accessibility_mode=True;s.auto_narration=True;s._attention_epoch=0
+    s.speech=Mock();s.settings=Mock();s._emit=Mock();s.reader=Mock()
+    s._handle_access(parse("screen narration off"))
+    assert s.accessibility_mode and not s.screen_narration_enabled
+    s.speech.cancel_categories.assert_called_once_with("ambient")
+    s.reader.clear.assert_not_called()
+    s.speech.say.reset_mock()
+    s.say("Unrequested screen delta",Priority.FOCUS)
+    s.say("Unrequested task delta",Priority.TASK,category="ambient")
+    s.speech.say.assert_not_called()
+    s.say("Requested answer",Priority.REQUESTED)
+    s.speech.say.assert_called_once_with("Requested answer",category="requested")
+    s._handle_access(parse("screen narration on"))
+    assert s.screen_narration_enabled
+    s.settings.set.assert_called_with("auto_screen_narration",True)

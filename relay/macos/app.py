@@ -186,18 +186,21 @@ def main(argv=None):
         def __init__(self):
             super().__init__(title,quit_button=None)
             self.blind=rumps.MenuItem("Blind mode",callback=self.toggle_blind);self.blind.state=int(session.accessibility_mode)
+            self.auto_narration=rumps.MenuItem("Automatic screen narration",callback=self.toggle_auto_narration);self.auto_narration.state=int(session.auto_narration)
             self.headphones=rumps.MenuItem("Headphones / voice barge-in",callback=self.toggle_headphones);self.headphones.state=int(voice.headphones)
             self.listen=rumps.MenuItem("Listening",callback=self.toggle_listen);self.listen.state=1
             self.menu=[rumps.MenuItem("Talk now   ⌃⇧Space",callback=lambda _:voice.push_to_talk()),
                        rumps.MenuItem("Start a computer task…",callback=self.task),
                        rumps.MenuItem("Stop speaking",callback=lambda _:session.stop_speaking()),
                        rumps.MenuItem("Stop computer task",callback=lambda _:dispatch.submit("cancel computer task")),
-                       self.blind,self.headphones,self.listen,None,
+                       self.blind,self.auto_narration,self.headphones,self.listen,None,
                        rumps.MenuItem("⚙ Settings…",callback=lambda _:_settings(session)),
                        rumps.MenuItem("Permissions…",callback=lambda _:_permission_prompt(session,start_mic)),
                        rumps.MenuItem("Quit Relay",callback=self.quit)]
         def toggle_blind(self,sender):
             session.set_blind(not session.accessibility_mode);sender.state=int(session.accessibility_mode)
+        def toggle_auto_narration(self,sender):
+            session.set_auto_narration(not session.auto_narration);sender.state=int(session.auto_narration)
         def toggle_headphones(self,sender):
             voice.headphones=not voice.headphones;settings.set("headphones",voice.headphones);sender.state=int(voice.headphones)
             session.say("Headphone interruption "+("enabled" if voice.headphones else "disabled"))
@@ -237,6 +240,7 @@ def main(argv=None):
     @rumps.timer(0.5)
     def sync_menu(timer):
         app.blind.state=int(session.accessibility_mode)
+        app.auto_narration.state=int(session.auto_narration)
         app.headphones.state=int(voice.headphones)
         if getattr(session,"_quit_requested",False):app.quit(None)
     @rumps.timer(1)
@@ -248,10 +252,11 @@ def main(argv=None):
                 session.set_blind(not old)
                 changed=session.accessibility_mode!=old
                 session.set_blind(old)
-                report={"menu_started":True,"blind_toggle":changed,"hotkey_monitor":monitor is not None,
+                old_auto=session.auto_narration;session.set_auto_narration(not old_auto);auto_changed=session.auto_narration!=old_auto;session.set_auto_narration(old_auto)
+                report={"menu_started":True,"blind_toggle":changed,"auto_narration_toggle":auto_changed,"hotkey_monitor":monitor is not None,
                     "settings_present":any("Settings" in str(k) for k in app.menu.keys()),
                     "limitations":"Actual native event loop; no physical microphone/speaker."}
-                report["passed"]=changed and report["settings_present"] and report["hotkey_monitor"]
+                report["passed"]=changed and auto_changed and report["settings_present"] and report["hotkey_monitor"]
                 Path(args.mac_menu_smoke).write_text(json.dumps(report,indent=2))
             finally:app.quit(None)
             return
