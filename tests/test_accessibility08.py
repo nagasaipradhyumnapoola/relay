@@ -271,3 +271,24 @@ def test_windows_auto_narration_persisted_independently():
     assert s.screen_narration_enabled
     s.accessibility_mode=False
     assert not s.screen_narration_enabled
+
+def test_narration_retry_requires_confirmed_setting_and_direction():
+    from relay.audio.navigation import narration_retry_direction,exact_narration_retry
+    assert narration_retry_direction("screen eration off.")=="off"
+    assert narration_retry_direction("screen rotation off")==None
+    assert narration_retry_direction("screen narration off")==None
+    assert exact_narration_retry("screen narration off.","off")=="screen narration off."
+    assert exact_narration_retry("screen narration on.","off") is None
+    assert exact_narration_retry("turn off screen","off") is None
+
+def test_narration_retry_runs_same_audio_without_guessing():
+    from relay.loop import VoiceLoop
+    from unittest.mock import Mock
+    class STT:
+        def transcribe(self,audio):return "screen eration off"
+        def transcribe_command(self,audio):return "screen eration off"
+        def transcribe_content(self,audio,beam_size):return "screen narration off"
+    dispatched=Mock()
+    loop=VoiceLoop(dispatched,stt=STT(),threaded=False)
+    loop.on_utterance(np.ones(16000,dtype=np.int16).tobytes(),True)
+    dispatched.assert_called_once_with("screen narration off")

@@ -513,8 +513,26 @@ class VoiceLoop:
             # If the explicit click's target sounds similar to a visible low-risk
             # control, re-recognize the SAME audio with its UI vocabulary. This
             # is not fuzzy execution: an exact alternative decode is required.
-            from relay.audio.navigation import exact_retry
+            from relay.audio.navigation import exact_retry,narration_retry_direction,exact_narration_retry
             refine=getattr(self.stt,"transcribe_navigation",None)
+            direction=narration_retry_direction(text) if prompted and not self._open_mic() else None
+            if direction and epoch==self._utterance_epoch:
+                recognized=None
+                # The first pass must sound like this specific setting. Re-run
+                # the same audio; never infer a switch from fuzzy text.
+                unbiased=getattr(self.stt,"transcribe_content",None)
+                if callable(unbiased):
+                    try:recognized=exact_narration_retry(unbiased(audio,beam_size=10),direction)
+                    except Exception:pass
+                if not recognized and callable(refine):
+                    try:recognized=exact_narration_retry(refine(audio,("screen narration","automatic screen narration","auto read")),direction)
+                    except Exception:pass
+                if epoch!=self._utterance_epoch:return
+                if not recognized:
+                    self._state("idle")
+                    self._say("I didn't catch the screen narration setting. Say auto read on or auto read off.")
+                    return
+                text=recognized
             if (prompted and not self._open_mic() and self._navigation_hints and callable(refine)
                     and epoch==self._utterance_epoch):
                 try:

@@ -47,3 +47,26 @@ def exact_retry(original,alternate,labels):
     # Require the new independently decoded words to literally match a
     # unique label, not just the fuzzy similarity that requested a retry.
     return "click "+matches[0] if len(matches)==1 else original
+
+
+def narration_retry_direction(text):
+    """A narrow retry trigger for a likely misheard narration setting, not a command."""
+    from relay.intent import Kind, parse
+    if parse(text).kind == Kind.AUTO_NARRATION:
+        return None
+    match=re.fullmatch(r"screen ([a-z]+) (on|off)",key(text))
+    if not match:
+        return None
+    word,direction=match.groups()
+    if word in {"rotation","orientation","recording","sharing","reader","protection","vibration"}:
+        return None
+    if SequenceMatcher(None,word,"narration").ratio() < .62:
+        return None
+    return direction
+
+
+def exact_narration_retry(alternate,direction):
+    """Accept only a literal parsed setting and the independently heard direction."""
+    from relay.intent import Kind, parse
+    intent=parse(alternate)
+    return alternate if intent.kind==Kind.AUTO_NARRATION and intent.get("state")==direction else None
