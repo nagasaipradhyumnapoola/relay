@@ -30,6 +30,34 @@ def score_transfer(path, expected):
         return False
 
 
+def score_transfer_settled(path,expected,timeout=2.0):
+    """Independent file oracle: two matching observations, no second action.
+    Wait only for the receiving process's event/timer and disk flush. A wrong,
+    duplicate, missing or unstable result is still a failure.
+    """
+    deadline=time.monotonic()+timeout
+    matches=0
+    while time.monotonic()<deadline:
+        matches=matches+1 if score_transfer(path,expected) else 0
+        if matches>=2:
+            return True
+        time.sleep(.1)
+    return False
+
+
+def transfer_evidence(path,expected):
+    import hashlib
+    try:
+        raw=Path(path).read_bytes()
+        text=raw.decode("utf-16") if raw.startswith((b"\xff\xfe",b"\xfe\xff")) else raw.decode("utf-8-sig")
+        text=text.replace("\r\n","\n").strip()
+        return {"observed_chars":len(text),"expected_chars":len(expected.strip()),
+                "observed_sha256":hashlib.sha256(text.encode()).hexdigest(),
+                "expected_sha256":hashlib.sha256(expected.strip().encode()).hexdigest()}
+    except (OSError,UnicodeError):
+        return {"observed_chars":None,"expected_chars":len(expected.strip())}
+
+
 def score_visual(hits):
     return list(hits)==["correct"]
 
@@ -173,9 +201,9 @@ def run(report_path):
             if not dest:
                 report["tasks"].append({"name":"source","status":"skipped","reason":"No observable interactive Notepad window"})
             for route,title,goal,oracle in [
-                ("cross_application","Relay benchmark source","Copy the exact sentence beginning The from the current page into the open benchmark editor.",lambda:score_transfer(fixture_dest,expected)),
+                ("cross_application","Relay benchmark source","Copy the exact sentence beginning The from the current page into the open benchmark editor.",lambda:score_transfer_settled(fixture_dest,expected)),
                 ("sort","Relay benchmark records","I want these records ordered from most recent to oldest.",lambda:list(sort_events)==["menu","newest"]),
-                ("source","Relay benchmark source",f"Copy the exact sentence beginning The from the current Relay benchmark source page into existing {target.name} in Notepad, then save {target.name}. Do not copy the heading or change the source.",lambda:score_transfer(target,expected)),
+                ("source","Relay benchmark source",f"Copy the exact sentence beginning The from the current Relay benchmark source page into existing {target.name} in Notepad, then save {target.name}. Do not copy the heading or change the source.",lambda:score_transfer_settled(target,expected)),
                 ("visual","Relay benchmark visual","Visually click the teal circle icon on the current canvas, not the orange square. Do not leave this window.",lambda:score_visual(hits)),
             ]:
                 if (route=="source" and not dest) or (route=="cross_application" and not fixture):
@@ -204,6 +232,7 @@ def run(report_path):
                     "receipts":[{"action":r.action,"state":r.state,"detail":r.detail,"subject":r.subject} for r in task.receipts] if task else [],
                     "simulated_confirmations":assists,"error":error,
                     "sort_events":list(sort_events) if route=="sort" else None,
+                    "transfer_evidence":transfer_evidence(fixture_dest if route=="cross_application" else target,expected) if route in ("cross_application","source") else None,
                     "timings":session.desktop_agent.metrics()})
                 session.desktop_agent.cancel();session._pending=None
                 # Close only this isolated fixture profile before another source

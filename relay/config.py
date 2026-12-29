@@ -23,6 +23,8 @@ def user_data_dir() -> Path:
         base = Path(override)
     elif sys.platform == "win32":
         base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "RELAY"
+    elif sys.platform=="darwin":
+        base = Path.home() / "Library" / "Application Support" / "Relay"
     else:
         base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "RELAY"
     base.mkdir(parents=True, exist_ok=True)
@@ -38,7 +40,13 @@ def models_dir() -> Path:
     if override:
         d = Path(override)
     elif getattr(sys, "frozen", False):  # packaged build: models/ beside relay.exe
-        d = Path(sys.executable).resolve().parent / "models"
+        if sys.platform=="darwin":
+            d = Path(getattr(sys,"_MEIPASS",Path(sys.executable).resolve().parent)) / "models"
+            # PyInstaller macOS .app resources are symlinked into Frameworks.
+            if not d.exists():
+                d=Path(sys.executable).resolve().parent.parent / "Resources" / "models"
+        else:
+            d = Path(sys.executable).resolve().parent / "models"
     else:
         d = Path(__file__).resolve().parent.parent / "models"
     d.mkdir(parents=True, exist_ok=True)

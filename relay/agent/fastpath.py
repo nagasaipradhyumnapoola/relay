@@ -21,12 +21,12 @@ _KEYS = {"tab", "shift+tab", "up", "down", "left", "right", "pageup",
 _QUOTED = re.compile(r'^type\s+"([^"\r\n]{1,1500})"$', re.I)
 _LABEL = re.compile(r"^(click|open|switch to)\s+([\w .()'-]{1,100})$", re.I)
 _COMPLEX = re.compile(r"\b(?:and|or|until|unless|after|before|which|where|when|then|first|last|all|any)\b", re.I)
-_TRANSFER = re.compile(r"^copy\s+(?:the\s+)?selected text\s+(?:into|to)\s+(?:the\s+)?open\s+(notepad|word|wordpad|excel|libreoffice writer|libreoffice calc)(?:\s+window)?[.]?$",re.I)
+_TRANSFER = re.compile(r"^copy\s+(?:the\s+)?selected text\s+(?:into|to)\s+(?:the\s+)?open\s+(notepad|word|wordpad|excel|libreoffice writer|libreoffice calc|textedit|pages)(?:\s+window)?[.]?$",re.I)
 _TOGGLE = re.compile(r"^(?:turn|switch) (on|off) (?:the )?([\w .()'-]{1,100})$",re.I)
 _WINDOW = re.compile(r'^switch to (?:the )?(?:open )?window (?:titled|named|called)\s+["\']?([^"\'\r\n]{1,150}?)["\']?[.!]?$', re.I)
-_EDITORS={"notepad":{"notepad.exe"},"word":{"winword.exe"},"wordpad":{"wordpad.exe"},
-          "excel":{"excel.exe"},"libreoffice writer":{"soffice.exe","soffice.bin"},
-          "libreoffice calc":{"soffice.exe","soffice.bin"}}
+_EDITORS={"notepad":{"notepad.exe"},"word":{"winword.exe","com.microsoft.word"},"wordpad":{"wordpad.exe"},
+          "excel":{"excel.exe","com.microsoft.excel"},"libreoffice writer":{"soffice.exe","soffice.bin"},
+          "libreoffice calc":{"soffice.exe","soffice.bin","org.libreoffice.script"},"textedit":{"com.apple.textedit"},"pages":{"com.apple.iwork.pages"}}
 
 
 def compile_steps(goal: str) -> tuple[ExplicitStep, ...]:

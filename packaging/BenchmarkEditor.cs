@@ -19,7 +19,24 @@ static class BenchmarkEditor {
         var box = new TextBox { AccessibleName="Document text", Multiline=true, Dock=DockStyle.Fill,
                                 Font=new Font("Segoe UI", 16), TabIndex=0 };
         File.WriteAllText(output, "", new UTF8Encoding(false));
-        box.TextChanged += (sender, eventArgs) => File.WriteAllText(output, box.Text, new UTF8Encoding(false));
+        string lastRecorded = "";
+        Action record = () => {
+            // Read the actual native control, independently of UIA and Relay.
+            // A ValuePattern operation need not raise a WinForms TextChanged
+            // notification in the same message turn. Polling also captures
+            // that real text change. No expected content is available here.
+            string actual = box.Text;
+            if (actual == lastRecorded) return;
+            try {
+                File.WriteAllText(output, actual, new UTF8Encoding(false));
+                lastRecorded = actual;
+            } catch (IOException) { /* retry observing on the next timer tick */ }
+        };
+        var timer = new Timer { Interval = 75 };
+        timer.Tick += (sender, eventArgs) => record();
+        box.TextChanged += (sender, eventArgs) => record();
+        timer.Start();
+        form.FormClosed += (sender, eventArgs) => timer.Dispose();
         form.Controls.Add(box);
         form.Shown += (sender,eventArgs) => box.Focus();
         form.Activated += (sender,eventArgs) => box.Focus();

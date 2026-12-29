@@ -171,4 +171,34 @@
   window.addEventListener('scroll', updateActiveNav, { passive: true });
   updateActiveNav();
 
+
+  // Never direct macOS users to a Windows executable. Resolve Mac assets
+  // only from actual, public, non-draft GitHub releases; no guessed downloads.
+  const releasesPage = 'https://github.com/nagasaipradhyumnapoola/relay/releases';
+  const macPlatform = /Mac/.test(navigator.userAgentData?.platform || navigator.platform || '');
+  if (macPlatform) {
+    document.querySelectorAll('[data-platform-download="recommended"]').forEach(link => {
+      link.href = '#download';
+      link.setAttribute('aria-label', 'Choose your Mac installer');
+    });
+  }
+  const macAssets = [
+    ['downloadMacArm', 'Relay-Mac-Apple-Silicon.dmg'],
+    ['downloadMacIntel', 'Relay-Mac-Intel.dmg']
+  ];
+  fetch('https://api.github.com/repos/nagasaipradhyumnapoola/relay/releases?per_page=20', {headers: {Accept: 'application/vnd.github+json'}})
+    .then(r => { if (!r.ok) throw Error('Release listing unavailable'); return r.json(); })
+    .then(releases => {
+      let available = 0;
+      macAssets.forEach(([id, name]) => {
+        const asset = releases.filter(r => !r.draft).flatMap(r => r.assets || []).find(a => a.name === name && a.state === 'uploaded' && a.size > 0);
+        const button = document.getElementById(id);
+        if (asset && button && asset.browser_download_url.startsWith(releasesPage + '/download/')) {
+          button.href = asset.browser_download_url;
+          available++;
+        }
+      });
+      const status = document.getElementById('mac-release-status');
+      if (status) status.textContent = available === 2 ? 'Apple Silicon and Intel installers available.' : available ? 'One Mac installer is available; the other is still pending validation.' : 'No published Mac installer yet. Check the release page for build status.';
+    }).catch(() => {});
 })();

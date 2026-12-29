@@ -33,7 +33,7 @@ _SAFE_KEYS = {"tab", "shift+tab", "up", "down", "left", "right", "pageup",
               "pagedown", "home", "end", "esc", "ctrl+f", "ctrl+l", "ctrl+t", "ctrl+n"}
 # Keyboard actions in terminals / admin tools are never delegated to the model.
 _UNSAFE_APP = re.compile(r"(?:powershell|pwsh|cmd(?:\.exe)?\b|terminal|regedit|taskmgr|"
-                         r"windows security|credential|command prompt|wscript|cscript|"
+                         r"windows security|credential|command prompt|wscript|cscript|keychain access|keychainaccess|system settings|systempreferences|"
                          r"bash(?:\.exe)?\b|python(?:\.exe)?\b)", re.I)
 _PRIVATE = re.compile(r"(?:[\w.+-]+@[\w.-]+\.[a-z]{2,}|https?://\S+|\b\d{8,}\b)", re.I)
 _SCHEMA = {
@@ -282,7 +282,7 @@ pagedown, home, end, esc, ctrl+f, ctrl+l, ctrl+t, ctrl+n)
 {"action":"report","text":"concise visual description"} only if the user explicitly asked to describe or read the screen visually.
 {"action":"done","evidence":["c1"]} only when current visible evidence supports the goal.
 {"action":"ask","message":"short, specific explanation of what the user needs to do"}
-No markdown. No extra fields. Prefer native UIA controls. Use semantic controls or current visual evidence, never imagined capabilities. Do not ask merely because several steps are needed; take the next safe observable step. Never repeat an action
+No markdown. No extra fields. Prefer native accessibility controls (Windows UIA or macOS AX). Use semantic controls or current visual evidence, never imagined capabilities. Do not ask merely because several steps are needed; take the next safe observable step. Never repeat an action
 whose result could not be verified; ask the user. Preserve task captures and checkpoints when moving between applications. If a task needs a new blank
 document, navigate to one before typing. Never treat an arbitrary screen change
 as proof that the user goal was achieved."""
@@ -303,6 +303,7 @@ class DesktopAgent:
         self._trusted_question = ""
         self._editor_aliases = {"notepad.exe":("notepad",),"winword.exe":("word",),"wordpad.exe":("wordpad",),
                  "excel.exe":("excel",),"soffice.bin":("libreoffice","writer","calc"),"soffice.exe":("libreoffice","writer","calc")}
+        self._editor_aliases.update(getattr(session,"editor_aliases",{}))
 
     @property
     def active(self) -> bool:
@@ -436,7 +437,7 @@ class DesktopAgent:
                 e.role in _CLICKABLE and _visible(e) for e in snap.elements) < 2:
             # OCR only within the foreground window, only if UIA lacks controls.
             try:
-                from relay.system.windows import foreground
+                from relay.system.platform import foreground
                 w = foreground()
                 if w and (w.title or "") == snap.foreground_title:
                     import ctypes
@@ -451,7 +452,7 @@ class DesktopAgent:
         cursor=getattr(self.task,"cursor",0)
         if not exact or (cursor<len(self.task.exact_steps) and self.task.exact_steps[cursor].action in ("switch","switch_editor","switch_title")):
             try:
-                from relay.system.windows import list_windows
+                from relay.system.platform import list_windows
                 windows = [w for w in list_windows() if not _UNSAFE_APP.search(w.app+" "+w.title)
                            and _safe_text(w.title)==w.title]
                 # Preserve exact title / app matches even when many other
@@ -467,6 +468,7 @@ class DesktopAgent:
     def _decide(self, frame, previous):
         messages = [{"role":"system","content":PROMPT}, {"role":"user","content":json.dumps({
             "goal": self.task.goal,
+            "platform": getattr(self.s,"platform_name","windows"),
             "untrusted_observation": frame.compact(previous),
             "receipts": [r.__dict__ for r in self.task.receipts[-8:]],
             "checkpoints": getattr(self.task,"checkpoints",[])[-8:],
@@ -623,7 +625,7 @@ class DesktopAgent:
         if target=="selection":
             value=fresh.selection
         elif target=="document":
-            from relay.perception.text import document_text
+            from relay.system.platform import document_text
             exact_intent=parse_transfer(self.task.goal,self._editor_aliases) if a["slot"]=="exact_text" else None
             limit=6000 if exact_intent else MAX_CAPTURE+1
             result,ok=self.s.worker.run(lambda:document_text(limit),timeout=5)
@@ -698,11 +700,15 @@ class DesktopAgent:
             if not snap.focus or not _same_editor_revision(before,snap) or _protected(snap.focus) or _signature(snap.focus)!=_signature(el):
                 return False
             if cap.text in (snap.focus.value or "") and snap.focus.value!=el.value:
+                # For a short capture into a previously empty native Edit,
+                # verify the entire observed value, not merely a substring.
+                if el.role=="Edit" and not el.value and len(cap.text)<=180:
+                    return (snap.focus.value or "").strip()==cap.text.strip()
                 return True
             # UIA snapshots truncate document values; independently read the whole
             # current text and compare exact captured content, not model assertions.
             if len(cap.text)>180:
-                from relay.perception.text import document_text
+                from relay.system.platform import document_text
                 val,ok=self.s.worker.run(lambda:document_text(5000),timeout=3)
                 return bool(ok and val and cap.text in val[1] and self.s.screen_scope()==
                             (snap.foreground_hwnd,snap.foreground_app,snap.foreground_title))
@@ -791,7 +797,7 @@ class DesktopAgent:
             self.task.checkpoints=self.task.checkpoints[-10:]
             return Receipt(op,"observed","Recorded a planner checkpoint, not independent goal evidence.")
         if op=="switch_window":
-            from relay.system.windows import list_windows
+            from relay.system.platform import list_windows
             old=frame.windows.get(a["window"])
             if not old or self.s.cancel.is_set():
                 return Receipt(op,"stale","Window reference is stale.")
@@ -941,7 +947,7 @@ class DesktopAgent:
             # unless the user's goal explicitly refers to editing that existing document.
             if el.role == "Document" and re.search(r"\b(?:new|create|write)\b", self.task.goal, re.I) and not self.s._BLANK.match(before.foreground_title or ""):
                 return Receipt(op,"waiting","The existing document is not a confirmed blank page. Open a new page, then resume.")
-            outcome = self.s.executor.type_text(text)
+            outcome = self.s.executor.agent_insert_capture(el,text,self.s.cancel,before.foreground_hwnd) if getattr(self.s,"platform_name","windows")=="macos" else self.s.executor.type_text(text)
             def typed(snap):
                 return bool(snap.focus and not _protected(snap.focus) and
                             _same_editor_revision(before,snap) and _signature(snap.focus)==_signature(el)

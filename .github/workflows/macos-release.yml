@@ -1,0 +1,105 @@
+name: Build and publish Mac installers
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/macos-release.yml'
+      - 'relay/macos/**'
+      - 'packaging/mac*'
+      - 'packaging/fetch_mac_models.py'
+permissions:
+  contents: write
+concurrency:
+  group: relay-macos-release
+  cancel-in-progress: false
+jobs:
+  mac:
+    name: Mac ${{ matrix.arch }} installer
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            asset: Relay-Mac-Apple-Silicon.dmg
+            tag-prefix: mac-v
+          - runner: macos-15-intel
+            arch: x86_64
+            asset: Relay-Mac-Intel.dmg
+            tag-prefix: mac-intel-v
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native dependencies
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          python -m pip install --upgrade pip
+          python -m pip install -r packaging/mac-requirements.txt
+          python -m pip install -e .
+      - name: Run native adapter and shared planner regressions
+        env:
+          RELAY_OFFLINE: '1'
+          RELAY_DATA_DIR: ${{ runner.temp }}/relay-test
+        run: python -m pytest tests/test_macos.py -o addopts="" -q
+      - name: Prepare pinned offline AI and speech
+        run: python packaging/fetch_mac_models.py
+      - name: Freeze menu-bar app
+        run: |
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name Relay --osx-bundle-identifier com.relay.desktop --paths . \
+            --collect-all faster_whisper --collect-all ctranslate2 --collect-all av --collect-all sounddevice --collect-all soundfile \
+            --collect-all rumps --collect-all webrtcvad --hidden-import _webrtcvad --hidden-import _sounddevice_data \
+            --hidden-import ApplicationServices --hidden-import Quartz --hidden-import keyring.backends.macOS packaging/mac_entry.py
+          python packaging/finish_mac_bundle.py
+          codesign --verify --deep --strict dist/Relay.app
+      - name: Test packaged voice and adaptive model offline
+        timeout-minutes: 15
+        env:
+          RELAY_LOCAL_CPU_ONLY: '1'
+          RELAY_OFFLINE: '1'
+          RELAY_DATA_DIR: ${{ runner.temp }}/relay-selftest
+          HF_HUB_OFFLINE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          mkdir -p release
+          dist/Relay.app/Contents/MacOS/Relay --mac-selftest "release/mac-${{ matrix.arch }}-validation.json"
+      - name: Make DMG
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          mkdir -p dmg release
+          mv dist/Relay.app dmg/Relay.app
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname Relay -srcfolder dmg -ov -format UDZO -imagekey zlib-level=5 "release/$ASSET"
+          hdiutil verify "release/$ASSET"
+          test "$(stat -f%z "release/$ASSET")" -lt 2147483648
+          (cd release && shasum -a 256 "$ASSET" > "$ASSET.sha256")
+      - name: Publish verified ad-hoc-signed Mac release without replacing Windows latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ matrix.asset }}
+          PREFIX: ${{ matrix.tag-prefix }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          VERSION="$(python -c 'from relay import __version__; print(__version__)')"
+          TAG="$PREFIX$VERSION"
+          if gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx false; then
+            echo "Published release already exists; not overwriting a verified release."
+            exit 0
+          fi
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "Relay $VERSION for Mac ($ARCH)" --notes "Native Mac accessibility adapter, shared adaptive planner, offline voice and model. Ad-hoc signed, not Apple-notarized. Drag Relay to Applications; permit Accessibility, Microphone and Screen Recording in System Settings. See the attached packaged validation report. This is not an independent human-use or Skydive parity certification."
+          gh release upload "$TAG" "release/$ASSET" "release/$ASSET.sha256" "release/mac-$ARCH-validation.json" --clobber
+          gh release edit "$TAG" --draft=false --latest=false
+      - name: Upload test report even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-validation-${{ matrix.arch }}
+          path: release/*.json
+          if-no-files-found: ignore

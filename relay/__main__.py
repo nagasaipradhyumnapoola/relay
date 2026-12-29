@@ -192,6 +192,10 @@ def _start(panel: bool = False, toggle: bool = False) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import sys
+    if sys.platform == "darwin":
+        from relay.macos.app import main as mac_main
+        return mac_main(argv)
     from relay.envfile import load_env
 
     load_env()  # the developer's keys/settings from .env (optional)

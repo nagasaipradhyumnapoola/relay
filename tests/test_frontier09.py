@@ -268,3 +268,19 @@ def test_uncertain_native_insertion_is_never_repeated(monkeypatch):
     ok,_=uia_actions.insert_capture("Editor","Edit",(0,0,1,1),"Captured text",lambda:True,send)
     assert not ok
     send.assert_not_called()
+
+
+def test_independent_transfer_oracle_requires_stable_exact_disk_content(tmp_path):
+    import threading
+    from relay.agent.live_benchmark import score_transfer_settled
+    dst=tmp_path/"editor.txt"
+    text="A checked sentence from a separate application."
+    dst.write_text("",encoding="utf-8")
+    timer=threading.Timer(.12,lambda:dst.write_text(text,encoding="utf-8"))
+    timer.start()
+    try:
+        assert score_transfer_settled(dst,text,timeout=.8)
+    finally:
+        timer.join()
+    dst.write_text(text+" EXTRA",encoding="utf-8")
+    assert not score_transfer_settled(dst,text,timeout=.25)

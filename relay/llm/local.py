@@ -39,7 +39,7 @@ class LocalRuntime:
 
     @property
     def binary(self):
-        return self.root / "runtime" / "llama-server.exe"
+        return self.root / "runtime" / ("llama-server" if sys.platform=="darwin" else "llama-server.exe")
 
     def available(self):
         return all(p.is_file() and p.stat().st_size > 0 for p in (
@@ -90,6 +90,14 @@ class LocalRuntime:
                 "--ctx-size", "8192", "--threads", str(inference_threads()), "--parallel", "1",
                 "--n-gpu-layers", "0", "--no-mmproj-offload", "--no-webui", "--log-disable",
             ]
+            # Apple Silicon uses Metal by default; in virtual/headless CI or
+            # on Intel the exact same model can run on the CPU.
+            if sys.platform=="darwin":
+                import platform
+                if platform.machine()=="arm64" and os.environ.get("RELAY_LOCAL_CPU_ONLY")!="1":
+                    index=args.index("--n-gpu-layers")
+                    args[index+1]="99"
+                    args.remove("--no-mmproj-offload")
             env = dict(os.environ)
             # Keep the key off the command line. Do not allow inherited server flags to
             # expose another endpoint, load another model, or enable server tools.

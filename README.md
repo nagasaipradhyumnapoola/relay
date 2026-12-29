@@ -14,3 +14,14 @@ Relay is a voice-first Windows assistant that reads the screen, explains changes
 [Download Relay for Windows (unsigned setup EXE)](https://github.com/nagasaipradhyumnapoola/relay/releases/latest/download/Relay-Setup.exe). No mandatory account, model download or API key.
 
 See [implementation and measured limitations](docs/FRONTIER_AGENT_RESEARCH.md).
+
+
+## macOS
+
+Relay's Mac menu-bar app uses the shared goal-directed planner, reading attention engine, offline speech recognition and speech scheduler, with native macOS Accessibility and Quartz input. Apple Silicon uses Metal inference; Intel uses CPU inference. Mac installers publish separately on [Releases](https://github.com/nagasaipradhyumnapoola/relay/releases) after packaged checks pass, without changing the Windows latest download.
+
+Open the DMG, drag Relay into Applications, and grant the operating system's Accessibility, Microphone and Screen Recording permissions. These are mandatory OS consent steps, not API-key configuration. The Mac app uses free ad-hoc signing, not Apple notarization. Say “Relay”, hold Control+Shift+Space, or use the small menu-bar icon. Use “blind mode on/off”, “stop speaking”, “cancel computer task” and “resume computer task”. Optional API credentials are stored in Keychain from the compact Settings dialog.
+
+Source on macOS: use Python 3.12, install `packaging/mac-requirements.txt`, install Relay with `pip install -e .`, run `python packaging/fetch_mac_models.py` once, then `python -m relay`. User installers bundle these assets.
+
+The shared planner is not a claim of frontier-agent parity. Hosted Mac validation measures the actual packaged model and acoustic loop; access to a live native UI requires system permissions and independent human usability trials remain necessary.

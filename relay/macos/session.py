@@ -1,0 +1,287 @@
+"""Voice-first Mac session using the shared planner, reader, permission and audio engines."""
+from __future__ import annotations
+import hashlib
+import re
+import subprocess
+import threading
+import time
+import tempfile
+import webbrowser
+from pathlib import Path
+from types import SimpleNamespace as NS
+from relay.agent.desktop import DesktopAgent,Frame,_protected,_unsafe_app
+from relay.audio.speech import SpeechQueue
+from relay.core import EmergencyStop,EventBus
+from relay.llm.local import LocalRuntime
+from relay.llm.router import Router,NoRoute
+from relay.llm.client import Route
+from relay.macos import native as n
+from relay.macos.executor import MacExecutor
+from relay.memory.task_context import TaskContext
+from relay.memory.journal import ExecState
+from relay.narration import policy as pol
+from relay.narration.delta import diff
+from relay.reading.reader import Reader
+from relay.reading.attention import content_revision
+from relay.safety import PermissionEngine
+from relay.system.platform import list_windows
+
+class MacTTS:
+    """Use installed macOS speech voices; PCM still uses Relay's single scheduler."""
+    def synth_to_array(self,text):
+        import soundfile as sf
+        import numpy as np
+        with tempfile.TemporaryDirectory(prefix="relay-speech-") as folder:
+            path=Path(folder)/"utterance.aiff"
+            script=Path(folder)/"input.txt";script.write_text(text,encoding="utf-8")
+            subprocess.run(["/usr/bin/say","-r","190","-o",str(path),"-f",str(script)],check=True,timeout=25,
+                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            audio,rate=sf.read(path,dtype="float32")
+            if audio.ndim>1:audio=audio.mean(axis=1)
+            return np.asarray(audio,dtype=np.float32),rate
+
+class LazyRouter:
+    def __init__(self,runtime,session):
+        self.runtime=runtime;self.session=session;self.router=None;self.route=None
+    def stream(self,messages,**kw):
+        if self.session.external_route:
+            route=self.session.external_route
+        else:
+            route=self.runtime.start(cancel=kw.get("cancel"))
+        if not route:raise NoRoute("Bundled local model is not ready")
+        if self.route is not route:
+            self.route=route;self.router=Router([route],first_token_timeout=75)
+        yield from self.router.stream(messages,**kw)
+
+class MacSession:
+    platform_name="macos"
+    _BLANK=re.compile(r"^(?:untitled|new document|document\s*\d*)",re.I)
+    editor_aliases={"com.apple.textedit":("textedit","text edit"),"com.microsoft.word":("word",),
+                    "com.apple.iwork.pages":("pages",),"org.libreoffice.script":("libreoffice","writer")}
+    def __init__(self,speech=None,bus=None,settings=None):
+        self.bus=bus or EventBus();self.speech=speech or SpeechQueue(MacTTS())
+        self.cancel=threading.Event();self.emergency=EmergencyStop();self.worker=n.MacWorker()
+        self.emergency.register_flush(self.speech.interrupt);self.emergency.register_flush(self.cancel.set)
+        self.engine=PermissionEngine();self.executor=MacExecutor(self.worker,self.engine,self.cancel,self.emergency)
+        self.ctx=TaskContext("mac-session")
+        self.verifier=NS(verify=lambda *a,**k:None)
+        self.ocr=NS(read_screen=lambda **kw:[])
+        self.apps=NS(entries=self._catalog())
+        self._pending=None;self._offer=None;self._capture=None
+        self._step_failed=False;self._in_steps=False;self._from_assistant=False
+        self.dictation=False;self.settings=settings
+        self.accessibility_mode=bool(settings.get("blind",True)) if settings else True
+        self.runner=NS(say=self.say,batch_mode=False,screen_reader=False)
+        self.local_runtime=LocalRuntime();self.external_route=None
+        self.assistant=NS(router=LazyRouter(self.local_runtime,self))
+        self.desktop_agent=DesktopAgent(self)
+        self._reading_scope=None;self._revision=None;self._watch=None
+        self._answer_cancel=threading.Event();self._attention_epoch=0
+        self.reader=Reader(self._part,lambda t:self.say(t,pol.Priority.REQUESTED),
+                           lambda:self.speech.cancel_categories("reader"),self._emit,prefetch=2)
+        self._closed=threading.Event();self._watcher=threading.Thread(target=self._watch_desktop,daemon=True)
+        self._watcher.start()
+    def _catalog(self):
+        from AppKit import NSWorkspace
+        entries={}
+        for folder in (Path("/Applications"),Path("/System/Applications"),Path("/System/Applications/Utilities"),Path.home()/"Applications"):
+            if not folder.exists():continue
+            for p in folder.glob("*.app"):
+                entries.setdefault(p.stem.casefold(),NS(name=p.stem,path=str(p)))
+        return list(entries.values())
+    def _emit(self,kind,data):
+        self.bus.emit(kind,**data)
+    def say(self,text,priority=pol.Priority.REQUESTED,category=None):
+        if text and (self.accessibility_mode or priority not in (pol.Priority.BACKGROUND,pol.Priority.FOCUS,pol.Priority.TASK)):
+            self.speech.say(str(text),category=category or ("ambient" if priority==pol.Priority.BACKGROUND else "task" if priority==pol.Priority.TASK else "requested"))
+            self._emit("narration.say",{"text":str(text)})
+    def screen_scope(self):
+        w=n.foreground();return (w.hwnd,w.app,w.title) if w else None
+    def uses_local_ai(self):return self.external_route is None
+    def warm(self):
+        threading.Thread(target=lambda:self.local_runtime.start(),daemon=True,name="mac-local-ai-warm").start()
+    def _part(self,text,done):
+        scope=self._reading_scope;watch=self._watch
+        if not scope or not watch:return done(False) if done else None
+        self.speech.say(text,on_done=done,category="reader",valid=lambda:self._watch is watch and self.screen_scope()==scope and not watch.is_set())
+    def _invalidate_screen_reading(self,expected_watch=None,reason="replaced"):
+        with self.reader._lock:
+            if expected_watch is not None and self._watch is not expected_watch:return
+            if self._watch:self._watch.set()
+            self._watch=None;self._reading_scope=None;self._revision=None
+            self.reader.clear();self.speech.cancel_categories("reader")
+            self._emit("reading.invalidate",{"reason":reason})
+    def stop_speaking(self):
+        self._answer_cancel.set()
+        self._invalidate_screen_reading(reason="interrupted")
+        self.speech.interrupt()
+    def set_blind(self,enabled):
+        self._attention_epoch+=1
+        self.accessibility_mode=bool(enabled)
+        if not enabled:
+            self.stop_speaking();self.speech.cancel_categories("ambient","progress","reader")
+        if self.settings:self.settings.set("blind",bool(enabled))
+        self._emit("accessibility.mode",{"enabled":self.accessibility_mode})
+        self.say("Blind mode is on. I will announce changes and actions." if enabled else "Blind mode is off. I will only speak when requested or a decision is needed.")
+    def _handle_access(self,intent):
+        state=intent.get("state")
+        if state=="status":self.say("Blind mode is "+("on" if self.accessibility_mode else "off"))
+        else:self.set_blind(state=="on")
+    def _handle_agent(self,intent):
+        self.say(self.desktop_agent.status())
+    def ask_phrase(self,phrase,message,callback):
+        self._pending=NS(phrase=phrase,callback=callback)
+        self.speech.say(message,category="confirmation");self._emit("voice.rearm",{})
+    def _read(self):
+        scope=self.screen_scope()
+        if not scope:return self.say("No readable foreground window. Grant Accessibility permission and try again.")
+        title,body=n.document_text()
+        if not body:return self.say("The current window has no unambiguous readable text.")
+        # Confirm exact current content, not transient AX proxy IDs.
+        for _ in range(2):
+            _,new=n.document_text()
+            if self.screen_scope()!=scope:return self.say("Window changed. Say read the page again.")
+            if new and content_revision(new)==content_revision(body):break
+            if new:body=new
+        else:return self.say("The document is changing. Please try again.")
+        self._invalidate_screen_reading()
+        self._reading_scope=scope;self._revision=content_revision(body);self._watch=threading.Event()
+        self.reader.load(body,title=title);self.reader.read_all(intro=False)
+        watch=self._watch
+        def monitor():
+            missing=0
+            while not watch.wait(.18):
+                if self.screen_scope()!=scope:
+                    self._invalidate_screen_reading(watch,"foreground_changed");return
+                _,content=n.document_text()
+                if not content:
+                    missing+=1
+                    if missing<2:continue
+                elif content_revision(content)==self._revision:
+                    missing=0;continue
+                self._invalidate_screen_reading(watch,"document_changed");return
+        threading.Thread(target=monitor,daemon=True,name="mac-reading-attention").start()
+    def _watch_desktop(self):
+        prior=None;epoch=-1
+        while not self._closed.wait(.65):
+            if epoch!=self._attention_epoch:
+                prior=None;epoch=self._attention_epoch
+            if not self.accessibility_mode or self._in_steps or self.reader.reading or self.desktop_agent.active:
+                prior=None;continue
+            try:
+                snap=self.worker.observe_fresh()
+                if snap and prior and snap.fingerprint()!=prior.fingerprint():
+                    lines=diff(prior,snap,context=self.ctx)
+                    if lines:
+                        # Unspoken old observations must not be played after a window change.
+                        self.speech.cancel_categories("ambient")
+                        scope=(snap.foreground_hwnd,snap.foreground_app,snap.foreground_title)
+                        self.speech.say(" ".join(lines[:2]),category="ambient",valid=lambda scope=scope,epoch=epoch:self.accessibility_mode and self._attention_epoch==epoch and self.screen_scope()==scope)
+                if snap:prior=snap
+            except Exception:pass
+    def _open(self,name):
+        app=[e for e in self.apps.entries if e.name.casefold()==name.casefold()]
+        if len(app)!=1:
+            self.say("I could not identify exactly one installed application.");self._step_failed=True;return []
+        before=self.screen_scope()
+        try:
+            from relay.safety import Action
+            dec=self.engine.classify(Action("launch_app",target_app=app[0].name))
+            if not dec.allowed or dec.requires_confirmation:return []
+            subprocess.run(["/usr/bin/open","-a",app[0].path],check=True,timeout=5)
+            for _ in range(15):
+                w=n.foreground()
+                if w and (w.app.casefold().endswith("."+name.casefold().replace(" ","")) or name.casefold() in w.title.casefold()):
+                    return [NS(state="verified")]
+                if self.cancel.wait(.13):break
+        except Exception:pass
+        self._step_failed=True;return []
+    def _native(self,text):
+        if text.startswith(("open ","switch to ")):
+            arg=re.sub(r"^(?:open|switch to)\s+","",text,flags=re.I).strip()
+            hits=[w for w in list_windows() if w.title.casefold()==arg.casefold()]
+            if len(hits)==1 and n.activate(hits[0].hwnd):return [NS(state="verified")]
+            return self._open(arg)
+        if text.startswith("search for "):
+            from urllib.parse import quote_plus
+            webbrowser.open("https://www.google.com/search?q="+quote_plus(text[11:]))
+            return [NS(state="observed")]
+        self.say("That native operation is unavailable on Mac. I will not guess.");self._step_failed=True
+        return []
+    def _talk(self,question):
+        """Conversational replies are speech-only, never interpreted as computer input."""
+        self.stop_speaking()
+        cancelled=threading.Event();self._answer_cancel=cancelled
+        messages=[{"role":"system","content":"You are Relay, a concise, warm desktop voice assistant. Answer the question in natural spoken language, in a few sentences. Never claim to have acted, seen a screen or checked live information. Ask a short clarification when needed. Do not output computer actions."},{"role":"user","content":question}]
+        buffer=""
+        try:
+            for token in self.assistant.router.stream(messages,max_tokens=280,temperature=.25,cancel=cancelled):
+                if cancelled.is_set():return
+                buffer+=token
+                while True:
+                    match=re.search(r"[.!?](?:\s|$)",buffer)
+                    if not match:break
+                    sentence=buffer[:match.end()].strip();buffer=buffer[match.end():]
+                    if sentence:self.speech.say(sentence,category="requested",valid=lambda:not cancelled.is_set())
+                if len(buffer)>480:
+                    split=buffer.rfind(" ")
+                    if split>0:
+                        self.speech.say(buffer[:split],category="requested",valid=lambda:not cancelled.is_set());buffer=buffer[split+1:]
+            if buffer.strip() and not cancelled.is_set():self.speech.say(buffer.strip(),category="requested",valid=lambda:not cancelled.is_set())
+        except Exception:
+            if not cancelled.is_set():self.say("I couldn't complete that reply. Please try again.")
+    def handle(self,text):
+        raw=text.strip();low=raw.casefold().strip(".!?")
+        if not raw:return []
+        if low in ("stop","stop speaking","stop talking","quiet","shush"):
+            self.stop_speaking();return []
+        if low in ("emergency stop","stop everything"):
+            self.emergency.engage("voice");self.desktop_agent.cancel();self.stop_speaking();return []
+        if low in ("clear emergency stop","continue"):
+            if self.emergency.is_engaged:
+                try:self.emergency.reset()
+                except Exception:pass
+                self.cancel.clear()
+            return []
+        if low in ("pause","pause computer task"):
+            self.cancel.set();self.stop_speaking();return []
+        if low in ("stop computer task","cancel computer task","cancel agent task"):
+            self.cancel.set();self.desktop_agent.cancel();self.stop_speaking();self.say("Task cancelled.");return []
+        if self._pending:
+            if low==self._pending.phrase.casefold():
+                callback=self._pending.callback;self._pending=None
+                return callback() or []
+            if low in ("no","cancel","don't"):
+                self._pending=None;self.say("Cancelled.");return []
+            self._pending=None
+        from relay.intent import parse,Kind
+        intent=parse(raw)
+        if intent.kind==Kind.ACCESSIBILITY_MODE:self._handle_access(intent);return []
+        if intent.kind==Kind.ASK and not re.match(r"^(?:can|could|would|will) you (?:open|click|find|type|search|read|make|create|send|navigate)",raw,re.I):
+            self._talk(intent.get("text",raw));return []
+        if self._from_assistant:return self._native(raw)
+        if intent.kind==Kind.READ_ALL or low in ("read the page","read page","read the screen","read the document","read this","read all"):
+            self._read();return []
+        if intent.kind in (Kind.DESCRIBE_SCREEN,Kind.WHERE_AM_I,Kind.LIST_OPTIONS,Kind.READ_FOCUS) or low in ("describe screen","describe the screen","what is on screen","what's on screen"):
+            self._invalidate_screen_reading();snap=self.worker.observe_fresh()
+            self.say(pol.describe(snap,pol.GUIDED,context=self.ctx));return []
+        if intent.kind==Kind.AGENT_RESUME or low in ("resume computer task","continue computer task","resume agent task"):
+            self.desktop_agent.resume();return []
+        if low in ("computer task status","agent task status"):
+            self.say(self.desktop_agent.status());return []
+        if low.startswith("change computer task to "):
+            self.desktop_agent.redirect(raw[24:]);return []
+        if not n.permissions()[0]:
+            self.say("Relay needs macOS Accessibility permission to control the computer. Open Relay's permissions menu.");return []
+        if self.emergency.is_engaged:
+            self.say("Emergency stop is active. Say clear emergency stop first.");return []
+        if intent.kind==Kind.READ_NEXT:
+            self.reader.step(1);return []
+        if intent.kind==Kind.READ_PREV:
+            self.reader.step(-1);return []
+        # One explicitly named action or a complex natural outcome uses the
+        # exact same verified desktop agent as Windows.
+        m=re.match(r"^(?:computer task|automate|start computer task|do this for me|use the computer to)\s*[:,-]?\s+(.+)",raw,re.I)
+        return self.desktop_agent.start(m.group(1) if m else raw)
+    def close(self):
+        self._closed.set();self.cancel.set();self._invalidate_screen_reading();self.local_runtime.close();self.speech.shutdown()

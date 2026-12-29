@@ -51,6 +51,10 @@ class VisualFrame:
 
 
 def capture_frame(snapshot):
+    import sys
+    if sys.platform=="darwin":
+        from relay.macos.native import capture_frame as capture
+        return capture(snapshot)
     try:
         import ctypes
         from ctypes import wintypes
@@ -90,6 +94,10 @@ def capture_image(snapshot):
 
 def point_owned(hwnd: int, point: tuple[int,int]) -> bool:
     """A visual click must not hit another window or an overlay."""
+    import sys
+    if sys.platform=="darwin":
+        from relay.macos.native import point_owned as owned
+        return owned(hwnd,point)
     try:
         import ctypes
         from ctypes import wintypes

@@ -212,3 +212,11 @@ ValuePattern insertion only in a confirmed empty native Edit, otherwise
 foreground- and focus-guarded UTF-16 input without any shared clipboard.
 Existing document content is never replaced and ambiguous effects are never
 retried. Independent destination contents remain the required oracle.
+
+The seventh preflight passed 369 Windows regressions and the agent's own
+exact insertion check; the independent disk oracle disagreed. The separate
+fixture now observes the real native TextBox via both its change event and
+a 75ms UI timer, without knowing the expected sentence. The external scorer
+requires two consecutive exact file matches, includes observed/expected
+length and hashes, and never retries the desktop action. Short insertions
+into empty native Edit controls now also verify the entire observed value.

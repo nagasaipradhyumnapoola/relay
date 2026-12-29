@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>RELAY — Voice Operating System for Windows</title>
+  <title>RELAY — Voice Operating System for Windows and macOS</title>
   <meta name="description" content="RELAY is a fast, honest, and private voice operating system for Windows. Control your PC, browse the web, open apps, dictate text, and ask anything completely hands-free." />
   <link rel="icon" type="image/png" href="logo.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -67,7 +67,7 @@
           </svg>
         </button>
 
-        <a href="https://github.com/nagasaipradhyumnapoola/relay/releases/latest/download/Relay-Setup.exe" class="btn btn-primary btn-sm nav-download-btn" aria-label="Download Relay Setup Installer">
+        <a href="https://github.com/nagasaipradhyumnapoola/relay/releases/latest/download/Relay-Setup.exe" class="btn btn-primary btn-sm nav-download-btn" data-platform-download="recommended" aria-label="Download Relay Setup Installer">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
             <polyline points="7 10 12 15 17 10"></polyline>
@@ -89,15 +89,15 @@
     <section id="what" class="screen-section">
       <div class="hero-block">
         <h1 class="hero-headline">
-          Control your entire Windows PC with your voice.
+          Control your computer with your voice.
         </h1>
         <p class="hero-subhead">
-          RELAY is a fast, offline voice operating assistant for Windows. It lets you open apps, search the web, dictate text, and ask general questions hands-free. No technical jargon. No subscriptions.
+          RELAY is a fast, offline voice operating assistant for your computer. It lets you open apps, search the web, dictate text, and ask general questions hands-free. No technical jargon. No subscriptions.
         </p>
 
         <!-- Direct Action Bar -->
         <div class="hero-actions">
-          <a href="https://github.com/nagasaipradhyumnapoola/relay/releases/latest/download/Relay-Setup.exe" class="btn btn-primary btn-lg">
+          <a href="https://github.com/nagasaipradhyumnapoola/relay/releases/latest/download/Relay-Setup.exe" class="btn btn-primary btn-lg" data-platform-download="recommended">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
               <polyline points="7 10 12 15 17 10"></polyline>
@@ -317,7 +317,7 @@
     <!-- ================================================================= -->
     <section id="download" class="screen-section">
       <div class="section-header-block">
-        <h2 class="section-title">Get RELAY for Windows</h2>
+        <h2 class="section-title">Get RELAY for Windows and macOS</h2>
         <p class="section-desc">
           Single executable or portable zip package. Free and open source.
         </p>
@@ -381,6 +381,24 @@
           </div>
         </div>
 
+        <div class="download-main-card" style="margin-top:24px">
+          <div class="download-meta">
+            <h3 class="download-title">Relay for macOS</h3>
+            <p class="download-sub" id="mac-release-status" role="status">Mac builds are published after packaged validation. Check releases for availability.</p>
+            <div class="download-buttons-row">
+              <a class="btn btn-primary btn-xl" id="downloadMacArm" href="https://github.com/nagasaipradhyumnapoola/relay/releases">Apple Silicon (M-series)<span class="btn-file-size">DMG · Offline AI included</span></a>
+              <a class="btn btn-secondary btn-xl" id="downloadMacIntel" href="https://github.com/nagasaipradhyumnapoola/relay/releases">Intel Mac<span class="btn-file-size">DMG · Offline AI included</span></a>
+            </div>
+          </div>
+          <div class="setup-steps">
+            <div class="setup-step"><div class="step-num">1</div><div class="step-text">Open the DMG and drag Relay to Applications.</div></div>
+            <div class="setup-step-divider"></div>
+            <div class="setup-step"><div class="step-num">2</div><div class="step-text">Open Relay and grant the macOS permissions. The app is not notarized.</div></div>
+            <div class="setup-step-divider"></div>
+            <div class="setup-step"><div class="step-num">3</div><div class="step-text">Say “Relay” or hold <code>Control+Shift+Space</code> to speak.</div></div>
+          </div>
+        </div>
+
       </div>
 
     </section>
@@ -395,7 +413,7 @@
         <span class="footer-tag">Voice Operating System</span>
       </div>
       <div class="footer-info">
-        <span>Windows 10 / 11 64-bit</span>
+        <span>Windows 10 / 11 · macOS</span>
         <span>•</span>
         <span>Offline-first & Private</span>
         <span>•</span>

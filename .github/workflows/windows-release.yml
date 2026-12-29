@@ -45,7 +45,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Model setup failed" }
           python packaging/fetch_local_ai.py
           if ($LASTEXITCODE -ne 0) { throw "Pinned local AI download or verification failed" }
-      - name: Preflight independent live automation and clipboard-free editor insertion
+      - name: Preflight live automation with stable independent editor oracle
         shell: pwsh
         timeout-minutes: 12
         run: |
