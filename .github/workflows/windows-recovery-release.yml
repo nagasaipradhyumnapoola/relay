@@ -1,0 +1,235 @@
+name: Publish Windows installer with recognition recovery
+on:
+  workflow_dispatch:
+  push:
+    branches: [relay-capture-recovery-qa]
+    paths:
+      - '.github/workflows/windows-recovery-release.yml'
+permissions:
+  contents: write
+concurrency:
+  group: relay-windows-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r packaging/requirements.lock
+          python -m pip install -e ".[dev,voice,percept,daily]" pyinstaller
+      - name: Run adaptive-agent, old-tab compatibility and safety regression tests
+        shell: pwsh
+        run: |
+          $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-test-data"
+          $env:RELAY_OFFLINE = "1"
+          python -m pytest tests/test_frontier09.py tests/test_accessibility08.py tests/test_audio.py tests/test_daily.py tests/test_headphones.py tests/test_frontier07.py tests/test_frontier06.py tests/test_zero_setup.py tests/test_frontier_agent.py tests/test_delta_engine_60_steps.py tests/test_safety.py tests/test_llm.py tests/test_52_chains.py tests/test_perception.py tests/test_goals_workspace.py tests/test_foundation.py -m "not integration" -o addopts="" -q
+          if ($LASTEXITCODE -ne 0) { throw "Agent regression tests failed" }
+          Remove-Item Env:RELAY_OFFLINE
+          Remove-Item Env:RELAY_DATA_DIR
+      - name: Get distributable offline models
+        shell: pwsh
+        run: |
+          python -m relay --setup-models
+          if ($LASTEXITCODE -ne 0) { throw "Model setup failed" }
+          python packaging/fetch_local_ai.py
+          if ($LASTEXITCODE -ne 0) { throw "Pinned local AI download or verification failed" }
+      - name: Preflight live automation with stable editor and compositor capture
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $csc = "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+          $editor = Join-Path $env:RUNNER_TEMP "relay-benchmark-editor.exe"
+          $editorSource = (Resolve-Path 'packaging\BenchmarkEditor.cs').Path
+          & $csc /nologo /target:winexe /platform:x64 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$editor" $editorSource
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $editor)) { throw "Native independent editor fixture compile failed" }
+          $env:RELAY_BENCHMARK_EDITOR = $editor
+          $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-preflight-data"
+          $env:RELAY_OFFLINE = "1"
+          $env:HTTP_PROXY = "http://127.0.0.1:9"
+          $env:HTTPS_PROXY = "http://127.0.0.1:9"
+          $env:RELAY_BENCHMARK_DISPOSABLE = "1"
+          python -m relay --live-benchmark SOURCE_BENCHMARK_RESULTS.json
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path SOURCE_BENCHMARK_RESULTS.json)) { throw "Source live benchmark did not produce a report" }
+          $result = Get-Content SOURCE_BENCHMARK_RESULTS.json -Raw | ConvertFrom-Json
+          foreach ($name in @("cross_application","visual","sort","native_stale_target_recovery")) {
+            if (-not ($result.tasks | Where-Object { $_.name -eq $name -and $_.status -eq "passed" })) { throw "Source live automation preflight failed: $name" }
+          }
+      - name: Freeze Relay and create payload
+        shell: pwsh
+        run: |
+          python -m PyInstaller packaging/relay.spec --noconfirm --distpath "$PWD/dist" --workpath "$PWD/build"
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
+          New-Item -ItemType Directory -Force release | Out-Null
+          python packaging/release_payload.py release/relay-windows-x64.zip
+          if ($LASTEXITCODE -ne 0) { throw "Payload ZIP failed" }
+      - name: Compile single-file Windows installer
+        shell: pwsh
+        run: |
+          $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"
+          $payloadHash = (Get-FileHash release/relay-windows-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $source = (Get-Content packaging/RelaySetup.cs -Raw).Replace('__PACKAGE_VERSION__', $version).Replace('__PAYLOAD_SHA256__', $payloadHash)
+          $source | Set-Content -Encoding UTF8 release/RelaySetup.cs
+          $csc = "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+          $speech = Get-ChildItem "$env:WINDIR/Microsoft.NET/assembly/GAC_MSIL/System.Speech" -Filter System.Speech.dll -Recurse -File | Select-Object -First 1
+          if (-not $speech) { throw "System.Speech assembly missing" }
+          $payload = (Resolve-Path 'release\relay-windows-x64.zip').Path
+          $installerSource = (Resolve-Path 'release\RelaySetup.cs').Path
+          $installerPath = Join-Path (Resolve-Path release).Path 'Relay-Setup.exe'
+          & $csc /nologo /target:exe /platform:x64 /optimize+ /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll "/reference:$($speech.FullName)" "/out:$installerPath" $installerSource
+          if ($LASTEXITCODE -ne 0) { throw "Installer compile failed" }
+          python packaging/append_payload.py release/Relay-Setup.exe release/relay-windows-x64.zip
+          if ($LASTEXITCODE -ne 0) { throw "Installer payload assembly failed" }
+          $installer = Get-Item release/Relay-Setup.exe
+          if ($installer.Length -lt 100MB) { throw "Installer is missing its runtime payload" }
+      - name: Extract installer and verify offline executable
+        shell: pwsh
+        run: |
+          $extract = "$env:RUNNER_TEMP/relay-extracted"
+          & (Resolve-Path 'release\Relay-Setup.exe').Path --extract-to $extract
+          if ($LASTEXITCODE -ne 0) { throw "Installer extraction failed" }
+          $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-data"
+          $env:HF_HOME = "$env:RUNNER_TEMP/relay-hf"
+          $env:RELAY_OFFLINE = "1"
+          $env:HTTP_PROXY = "http://127.0.0.1:9"
+          $env:HTTPS_PROXY = "http://127.0.0.1:9"
+          foreach ($arg in @("--version", "--selftest", "--voice-selftest", "--local-ai-selftest")) {
+            & "$extract/relay-cli.exe" $arg
+            if ($LASTEXITCODE -ne 0) { throw "Packaged Relay failed $arg" }
+          }
+      - name: Test offline voice recognition, contextual navigation and content-confirmed page handoff
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $extract = "$env:RUNNER_TEMP/relay-extracted"
+          $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-accessibility-data"
+          $env:RELAY_OFFLINE = "1"
+          $env:HTTP_PROXY = "http://127.0.0.1:9"
+          $env:HTTPS_PROXY = "http://127.0.0.1:9"
+          $env:RELAY_BENCHMARK_DISPOSABLE = "1"
+          $report = Join-Path (Resolve-Path release).Path "ACCESSIBILITY_RESULTS.json"
+          & "$extract/relay-cli.exe" --accessibility-benchmark $report
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $report)) { throw "Accessibility acceptance report missing" }
+          $result = Get-Content $report -Raw | ConvertFrom-Json
+          $required = @("offline_voice_command","continuous_reading","audible_content","barge_in_and_stale_queue","no_overlapping_or_queued_background")
+          foreach ($name in $required) {
+            if (-not ($result.tasks | Where-Object { $_.name -eq $name -and $_.status -eq "passed" })) { throw "Required offline voice check failed: $name" }
+          }
+          Write-Host "Eyes-free acceptance: $($result.passed)/$($result.attempted) attempted; status $($result.status)"
+          if ($result.passed -ne 8 -or $result.attempted -ne 8) { throw "The complete eyes-free Windows acceptance suite must pass before publication" }
+      - name: Verify packaged voice conversation, context retention and interruption
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $extract = "$env:RUNNER_TEMP/relay-extracted"
+          $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-dialogue-data"
+          $env:RELAY_OFFLINE = "1"
+          $env:HTTP_PROXY = "http://127.0.0.1:9"
+          $env:HTTPS_PROXY = "http://127.0.0.1:9"
+          $env:RELAY_BENCHMARK_DISPOSABLE = "1"
+          $report = Join-Path (Resolve-Path release).Path "DIALOGUE_RESULTS.json"
+          & "$extract/relay-cli.exe" --dialogue-benchmark $report
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $report)) { throw "Packaged voice dialogue failed" }
+          $result = Get-Content $report -Raw | ConvertFrom-Json
+          if ($result.passed -ne 3 -or $result.attempted -ne 3) { throw "All dialogue checks must pass" }
+      - name: Score actual bundled model on generated semantic and visual tasks
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $extract = "$env:RUNNER_TEMP/relay-extracted"
+          $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-planner-data"
+          $env:RELAY_OFFLINE = "1"
+          $env:HTTP_PROXY = "http://127.0.0.1:9"
+          $env:HTTPS_PROXY = "http://127.0.0.1:9"
+          $report = Join-Path (Resolve-Path release).Path "PLANNER_RESULTS.json"
+          & "$extract/relay-cli.exe" --planner-benchmark $report
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $report)) { throw "Planner benchmark did not produce a report" }
+          $result = Get-Content $report -Raw | ConvertFrom-Json
+          Write-Host "Synthetic planner score: $($result.passed)/$($result.attempted) attempted; status $($result.status)"
+      - name: Independently score live Windows tasks when desktop is available
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $extract = "$env:RUNNER_TEMP/relay-extracted"
+          $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-benchmark-data"
+          $env:RELAY_OFFLINE = "1"
+          $env:HTTP_PROXY = "http://127.0.0.1:9"
+          $env:HTTPS_PROXY = "http://127.0.0.1:9"
+          $env:RELAY_BENCHMARK_DISPOSABLE = "1"
+          $report = Join-Path (Resolve-Path release).Path "BENCHMARK_RESULTS.json"
+          $editor = Join-Path $env:RUNNER_TEMP "relay-benchmark-editor.exe"
+          if (-not (Test-Path $editor)) { throw "Independent native editor fixture missing" }
+          $env:RELAY_BENCHMARK_EDITOR = $editor
+          & "$extract/relay-cli.exe" --live-benchmark $report
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $report)) { throw "Benchmark runner did not produce a report" }
+          $result = Get-Content $report -Raw | ConvertFrom-Json
+          Write-Host "Live independently scored tasks: $($result.passed)/$($result.attempted) attempted; status $($result.status)"
+          foreach ($name in @("cross_application","visual","sort","native_stale_target_recovery")) {
+            if (-not ($result.tasks | Where-Object { $_.name -eq $name -and $_.status -eq "passed" })) {
+              throw "Required new live automation check failed: $name"
+            }
+          }
+      - name: Generate asset checksums
+        id: verified_checksums
+        shell: pwsh
+        run: |
+          Get-FileHash release/Relay-Setup.exe,release/relay-windows-x64.zip,release/BENCHMARK_RESULTS.json,release/PLANNER_RESULTS.json,release/ACCESSIBILITY_RESULTS.json,release/DIALOGUE_RESULTS.json | ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content -Encoding ascii release/SHA256SUMS.txt
+      - name: Publish verified release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"
+          $tag = "v$version"
+          $bench = Get-Content release/BENCHMARK_RESULTS.json -Raw | ConvertFrom-Json
+          $planner = Get-Content release/PLANNER_RESULTS.json -Raw | ConvertFrom-Json
+          $access = Get-Content release/ACCESSIBILITY_RESULTS.json -Raw | ConvertFrom-Json
+          $notes = "Windows 10/11 x64. Free unsigned single-file installer with offline speech and local Qwen3-VL 2B AI. No personal key, model download, account or setup wizard required. Faster explicit visual grounding, verified state-setting, clipboard-free goal-derived exact text transfers to an identified local editor, and more responsive task redirection. Independent browser-to-native-editor, two-step sort, and randomized visual click checks required. Exact local sequences and selected-text transfers without model inference, compact semantic planning, bounded recovery, coalesced desktop events, full-content reading revision checks. Pixel-only actions require spoken confirmation; no claim of guaranteed arbitrary task success. Automated offline speech and vision smoke tests passed. Prioritized single audio output, pre-synthesized reading, unbiased wider-beam long-goal and acoustic-content decoding, generation-safe, content-confirmed document watching, same-window read retry, and non-blocking action feedback. All eight eyes-free acceptance cases required before release. Eyes-free acceptance: $($access.passed)/$($access.attempted) attempted, status $($access.status); see ACCESSIBILITY_RESULTS.json for actual-model PCM and live GUI results. No physical microphone/speaker or blind-user trial; skipped cases are not passes. Live benchmark: $($bench.passed)/$($bench.attempted) attempted, status $($bench.status). Inspect BENCHMARK_RESULTS.json (skipped/unavailable cases are not passes). Production planner cascade synthetic score: $($planner.passed)/$($planner.attempted) attempted, status $($planner.status); see PLANNER_RESULTS.json. Synthetic states are NOT real desktop actions. This is a small acceptance suite, not OSWorld or proof of Skydive parity. Independent real stale-target recovery is required, with no obsolete input. Packaged local AI conversation, follow-up memory and interruption must pass; see DIALOGUE_RESULTS.json. SHA-256 checksums included."
+          # GitHub's workflow token cannot tag certain stale commits containing
+          # workflow changes. Publish only if this verified build is still HEAD.
+          $head = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/main" --jq ".object.sha"
+          if ($LASTEXITCODE -ne 0 -or $head.Trim() -ne $env:GITHUB_SHA) { throw "Verified build is no longer main HEAD; do not publish stale assets" }
+          gh release view $tag --repo "$env:GITHUB_REPOSITORY" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo "$env:GITHUB_REPOSITORY" --draft --title "Relay $version - Windows x64" --notes "$notes"
+            if ($LASTEXITCODE -ne 0) { throw "Release creation failed" }
+          } else {
+            $existing = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$tag" --jq ".object.sha" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $existing.Trim() -ne $env:GITHUB_SHA) { throw "Existing tag does not identify this verified build" }
+          }
+          gh release upload $tag release/Relay-Setup.exe release/relay-windows-x64.zip release/BENCHMARK_RESULTS.json release/PLANNER_RESULTS.json release/ACCESSIBILITY_RESULTS.json release/DIALOGUE_RESULTS.json release/SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Release asset upload failed" }
+          gh release edit $tag --repo "$env:GITHUB_REPOSITORY" --draft=false --prerelease=false --latest --title "Relay $version - Windows x64" --notes "$notes"
+          if ($LASTEXITCODE -ne 0) { throw "Release publication failed" }
+          gh release view $tag --repo "$env:GITHUB_REPOSITORY" --json url,assets
+      - name: Preserve fully verified installer if release publishing is blocked
+        if: ${{ failure() && steps.verified_checksums.conclusion == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-windows-installer
+          path: |
+            release/Relay-Setup.exe
+            release/ACCESSIBILITY_RESULTS.json
+            release/BENCHMARK_RESULTS.json
+            release/PLANNER_RESULTS.json
+            release/SHA256SUMS.txt
+          compression-level: 0
+          retention-days: 1
+      - name: Preserve independent benchmark reports on all outcomes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-validation-reports
+          path: |
+            SOURCE_BENCHMARK_RESULTS.json
+            release/*RESULTS.json
+          if-no-files-found: ignore
+          retention-days: 7
