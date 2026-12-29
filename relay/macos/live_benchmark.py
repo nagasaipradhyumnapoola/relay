@@ -44,7 +44,11 @@ def run(report_path):
             try:
                 if pred():return True
             except (OSError,ValueError):pass
-            time.sleep(.1)
+            # The disposable command-line fixture runner must process Cocoa
+            # workspace notifications between launches. In the installed app
+            # the menu-bar event loop is already running.
+            from Foundation import NSRunLoop, NSDate
+            NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(.1))
         return False
     def fresh():
         return session.worker.observe_fresh()
@@ -74,7 +78,7 @@ def run(report_path):
                 w=native.foreground()
                 return w and w.title=="Relay QA "+mode.title()
             def activate_fixture():
-                apps=list(NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle) or ())
+                apps=[a for a in native._running() if native._bundle(a)==bundle]
                 for running in apps:
                     if running not in processes:processes.append(running)
                     running.activateWithOptions_(3)
