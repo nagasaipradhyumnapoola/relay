@@ -44,7 +44,11 @@ def run(report_path):
             try:
                 if pred():return True
             except (OSError,ValueError):pass
-            time.sleep(.1)
+            # The disposable command-line fixture runner must process Cocoa
+            # workspace notifications between launches. In the installed app
+            # the menu-bar event loop is already running.
+            from Foundation import NSRunLoop, NSDate
+            NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(.1))
         return False
     def fresh():
         return session.worker.observe_fresh()
@@ -54,7 +58,8 @@ def run(report_path):
             passed,detail=fn()
             report["tasks"].append({"name":name,"status":"passed" if passed else "failed","detail":detail,"seconds":round(time.monotonic()-start,2)})
         except Exception as e:
-            report["tasks"].append({"name":name,"status":"failed","detail":type(e).__name__+": "+str(e)[:240],"seconds":round(time.monotonic()-start,2)})
+            unavailable=isinstance(e,RuntimeError) and str(e).startswith("Fixture ")
+            report["tasks"].append({"name":name,"status":"unavailable" if unavailable else "failed","detail":type(e).__name__+": "+str(e)[:240],"seconds":round(time.monotonic()-start,2)})
         print(json.dumps(report["tasks"][-1]),flush=True)
         session.stop_speaking()
     with tempfile.TemporaryDirectory(prefix="relay-mac-qa-") as temp:
@@ -73,7 +78,7 @@ def run(report_path):
                 w=native.foreground()
                 return w and w.title=="Relay QA "+mode.title()
             def activate_fixture():
-                apps=list(NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle) or ())
+                apps=[a for a in native._running() if native._bundle(a)==bundle]
                 for running in apps:
                     if running not in processes:processes.append(running)
                     running.activateWithOptions_(3)
@@ -144,7 +149,9 @@ def run(report_path):
                 try:p.terminate()
                 except Exception:pass
     report["passed"]=sum(t["status"]=="passed" for t in report["tasks"])
-    report["attempted"]=len(report["tasks"]);report["status"]="passed" if report["passed"]==report["attempted"] else "failed"
+    report["attempted"]=sum(t["status"] in ("passed","failed") for t in report["tasks"])
+    report["unavailable"]=sum(t["status"]=="unavailable" for t in report["tasks"])
+    report["status"]="passed" if report["passed"]==len(report["tasks"]) else "unavailable" if report["attempted"]==0 else "failed"
     Path(report_path).write_text(json.dumps(report,indent=2));print(json.dumps(report),flush=True)
     return 0 if report["status"]=="passed" else 1
 

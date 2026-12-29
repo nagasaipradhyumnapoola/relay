@@ -82,11 +82,34 @@ def _app(pid):
     return obj
 
 def _running():
-    from AppKit import NSWorkspace
-    return NSWorkspace.sharedWorkspace().runningApplications()
+    # NSWorkspace's runningApplications can be a cached snapshot until the
+    # caller's Cocoa run loop processes launch notifications. The agent runs
+    # on worker threads, so discover actual on-screen process IDs as well.
+    from AppKit import NSWorkspace, NSRunningApplication
+    by_pid={int(a.processIdentifier()):a for a in NSWorkspace.sharedWorkspace().runningApplications()}
+    for raw in _cg():
+        pid=int(raw.get("kCGWindowOwnerPID",0))
+        if pid<=0 or pid in by_pid or int(raw.get("kCGWindowLayer",-1))!=0:continue
+        try:
+            app=NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            if app is not None:by_pid[pid]=app
+        except Exception:pass
+    return list(by_pid.values())
 
 def _front():
-    from AppKit import NSWorkspace
+    # Query the system-wide Accessibility focused application, not an
+    # NSWorkspace notification cache or the visually top-most window. Keyboard
+    # focus is the authoritative boundary for any new input.
+    from AppKit import NSWorkspace, NSRunningApplication
+    try:
+        system=q().AXUIElementCreateSystemWide()
+        ref=ax_get(system,"AXFocusedApplication")
+        if ref is not None:
+            err,pid=q().AXUIElementGetPid(ref,None)
+            if err==0 and pid>0:
+                app=NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+                if app is not None:return app
+    except Exception:pass
     return NSWorkspace.sharedWorkspace().frontmostApplication()
 
 def _bundle(app):
