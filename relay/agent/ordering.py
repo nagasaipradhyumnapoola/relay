@@ -61,6 +61,6 @@ def action_for(goal,frame,receipts):
         return {"action":"ask","message":"Multiple matching sort options"}
     menus=[cid for cid,e in frame.controls.items() if _actionable(e) and
            re.fullmatch(r"sort(?: by| (?:records|items|list|results|files|messages|rows|table|entries|documents))?",norm(e.name))]
-    if len(menus)==1 and not any(r.action=="click" for r in receipts):
+    if len(menus)==1 and not any(r.action=="click" and r.state in ("observed","verified") for r in receipts):
         return {"action":"click","target":menus[0]}
     return None

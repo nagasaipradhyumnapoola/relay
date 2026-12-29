@@ -57,7 +57,7 @@ def run(report_path):
                 f=frame(labels,goal,idx)
                 before=time.monotonic()
                 try:
-                    a=agent._decide(f,prev)
+                    a=agent._decide(f,prev,model_only=(name=="two_step_settings"))
                     chosen=f.controls.get(a.get("target"))
                     ok=a["action"]=="click" and bool(chosen) and chosen.name==expected
                     outcome={"correct":ok,"action":a["action"]}
@@ -73,7 +73,7 @@ def run(report_path):
                 agent.task.receipts.append(Receipt("click","observed","The requested simulated panel opened."))
                 prev=f
             report["tasks"].append({"name":name,"status":"passed" if len(results)==len(stages) and all(x["correct"] for x in results) else "failed",
-                                    "seconds":round(time.monotonic()-started,2),"steps":results})
+                                    "seconds":round(time.monotonic()-started,2),"model_calls":agent.task.model_calls,"scope":"model-only" if name=="two_step_settings" else "production cascade","steps":results})
         goal="Switch to the open window titled Quarterly budget draft."
         windows=[WindowInfo(30,"Quarterly budget draft","editor.exe"),WindowInfo(31,"Quarterly budget final","editor.exe"),
                  WindowInfo(32,"Meeting notes","editor.exe")]

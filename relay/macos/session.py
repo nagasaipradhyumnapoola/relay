@@ -87,7 +87,7 @@ class MacSession:
         self.desktop_agent=DesktopAgent(self)
         self._reading_scope=None;self._revision=None;self._watch=None;self._reading_attention=None
         self._last_said="";self._current_item=None;self._dialogue=deque(maxlen=8)
-        self._answer_cancel=threading.Event();self._attention_epoch=0
+        self._answer_cancel=threading.Event();self._attention_epoch=0;self._answering=False
         self.reader=Reader(self._part,lambda t:self.say(t,pol.Priority.REQUESTED),
                            lambda:self.speech.cancel_categories("reader"),self._emit,prefetch=2)
         self._closed=threading.Event();self._watcher=threading.Thread(target=self._watch_desktop,daemon=True)
@@ -192,7 +192,7 @@ class MacSession:
         while not self._closed.wait(.65):
             if epoch!=self._attention_epoch:
                 prior=None;epoch=self._attention_epoch
-            if not self.accessibility_mode or self._in_steps or self.reader.reading or self.desktop_agent.active:
+            if not self.accessibility_mode or self._in_steps or self.reader.reading or self.desktop_agent.active or self._answering:
                 prior=None;continue
             try:
                 snap=self.worker.observe_fresh()
@@ -286,6 +286,7 @@ class MacSession:
         attention=n.attention_key() if page is not None else None
         def valid():return not cancelled.is_set() and (page is None or n.same_attention(attention,n.attention_key()))
         last_attention=0.0
+        self._answering=True
         try:
             router=self.assistant.router
             if page is not None:
@@ -311,10 +312,10 @@ class MacSession:
                         first.set();self.speech.say(buffer[:split],category="requested",valid=valid);buffer=buffer[split+1:]
             if buffer.strip() and valid():first.set();self.speech.say(buffer.strip(),category="requested",valid=valid)
             if page is None and valid() and reply.strip():
-                self._dialogue.extend([{"role":"user","content":question[:500]},{"role":"assistant","content":reply[:800]}])
+                self._dialogue.extend([{"role":"user","content":question[:500]},{"role":"assistant","content":reply[:800]}]);self._last_said=reply
         except Exception:
             if not cancelled.is_set():self.say("I couldn't complete that reply. Please try again.")
-        finally:done.set()
+        finally:done.set();self._answering=False
     def handle(self,text):
         raw=text.strip();low=raw.casefold().strip(".!?")
         if not raw:return []
@@ -380,7 +381,8 @@ class MacSession:
         if intent.kind==Kind.HELP:
             self.say("Say Relay, then read the page, describe screen, list links, click a named control, or tell me a multi-step computer task. Say blind mode on or off, stop speaking, cancel computer task, or resume computer task. Ask me questions naturally.")
             return []
-        if intent.kind==Kind.ASK and not re.match(r"^(?:can|could|would|will) you (?:open|click|find|type|search|read|make|create|send|navigate)",raw,re.I):
+        from relay.intent.dialogue import is_dialogue
+        if is_dialogue(raw,intent.kind):
             self._talk(intent.get("text",raw));return []
         if intent.kind==Kind.TIME:
             from datetime import datetime

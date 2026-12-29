@@ -568,3 +568,44 @@ def test_new_routes_keep_what_was_learned():
     router.health["a"].failures = 2
     router.replace_routes([a, b])
     assert router.health["a"].failures == 2 and "b" in router.health
+
+def test_conversation_has_separate_audio_generation_and_survives_old_reader():
+    from unittest.mock import Mock
+    fa=FakeAssistant(("answer","Tokyo is in Japan."),["Tokyo is in Japan."])
+    s,spoken=_session(fa)
+    try:
+        s.speech=Mock()
+        s.ask("Which country is Tokyo in?")
+        kw=s.speech.say.call_args.kwargs
+        assert kw["category"]=="requested" and kw["valid"]()
+        old=kw["valid"]
+        s.ask("What is its capital?")
+        assert not old()
+        s.stop_speaking()
+        assert not s.speech.say.call_args.kwargs["valid"]()
+    finally:s.close()
+
+def test_optional_provider_recovers_local_without_partial_splicing(monkeypatch):
+    from types import SimpleNamespace as NS
+    from relay.llm import recovery
+    external=object();local=object();seen=[]
+    class R:
+        def __init__(self,routes,**kw):self.route=routes[0];self.last_route="test";self.last_ttft=0
+        def stream(self,messages,**kw):
+            seen.append(self.route)
+            if self.route is external:raise RuntimeError("offline")
+            yield "local"
+    monkeypatch.setattr(recovery,"Router",R)
+    router=recovery.PrivateFallbackRouter(external,NS(start=lambda **_:local))
+    assert list(router.stream([{"role":"user","content":"hello"}]))==["local"] and seen==[external,local]
+    seen.clear()
+    assert list(router.stream([{"role":"user","content":[{"type":"image_url"}]}]))==["local"] and seen==[local]
+    class Partial(R):
+        def stream(self,messages,**kw):
+            seen.append(self.route);yield "partial";raise RuntimeError("late error")
+    monkeypatch.setattr(recovery,"Router",Partial);seen.clear()
+    router=recovery.PrivateFallbackRouter(external,NS(start=lambda **_:local))
+    stream=router.stream([])
+    assert next(stream)=="partial"
+    with pytest.raises(RuntimeError):next(stream)
+    assert seen==[external]

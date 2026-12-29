@@ -209,6 +209,7 @@ def _main(argv: list[str] | None = None) -> int:
     p.add_argument("--local-ai-selftest", action="store_true", help="test bundled offline multimodal model")
     p.add_argument("--live-benchmark", metavar="REPORT_JSON", help="opt-in independently scored Windows benchmark (disposable desktop only)")
     p.add_argument("--planner-benchmark", metavar="REPORT_JSON", help="independently score bundled model on generated semantic and visual tasks; no desktop input")
+    p.add_argument("--dialogue-benchmark", metavar="REPORT_JSON", help="test actual generated conversational speech, follow-up and interruption (disposable runner only)")
     p.add_argument("--accessibility-benchmark", metavar="REPORT_JSON", help="test actual speech models, audio scheduling and opt-in eyes-free live Windows tasks")
     p.add_argument(
         "--voice-selftest",
@@ -345,6 +346,9 @@ def _main(argv: list[str] | None = None) -> int:
     if args.planner_benchmark:
         from relay.agent.planner_benchmark import run
         return run(args.planner_benchmark)
+    if args.dialogue_benchmark:
+        from relay.agent.dialogue_benchmark import run
+        return run(args.dialogue_benchmark)
     if args.accessibility_benchmark:
         from relay.agent.accessibility_benchmark import run
         return run(args.accessibility_benchmark)

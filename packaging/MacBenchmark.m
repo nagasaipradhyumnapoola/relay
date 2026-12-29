@@ -65,6 +65,9 @@
     self.state[@"keyboardOpened"]=@YES; [self write];
 }
 -(void)onSort:(id)sender {
+    if ([self.mode isEqualToString:@"recovery"] && !self.state[@"replaced"]) {
+        self.state[@"oldClicked"]=@YES; [self write]; return;
+    }
     self.sort.hidden=YES; self.newest.hidden=NO; self.status.stringValue=@"Sort options"; [self write];
 }
 -(void)onNewest:(id)sender {
@@ -107,8 +110,8 @@
     } else if([self.mode isEqualToString:@"visual"]) {
         QAVisual *v=[[QAVisual alloc] initWithFrame:NSMakeRect(24,36,570,280)]; v.fixture=self;
         [self.window.contentView addSubview:v];
-    } else if([self.mode isEqualToString:@"sort"]) {
-        self.sort=[self button:@"Sort by" selector:@selector(onSort:) rect:NSMakeRect(30,260,200,36)];
+    } else if([self.mode isEqualToString:@"sort"] || [self.mode isEqualToString:@"recovery"]) {
+        self.sort=[self button:([self.mode isEqualToString:@"recovery"] ? @"Sort records" : @"Sort by") selector:@selector(onSort:) rect:NSMakeRect(30,260,200,36)];
         self.newest=[self button:@"Date modified, newest first" selector:@selector(onNewest:) rect:NSMakeRect(30,200,320,36)]; self.newest.hidden=YES;
     } else if([self.mode isEqualToString:@"settings"]) {
         self.accessibility=[self button:@"Accessibility" selector:@selector(onAccess:) rect:NSMakeRect(30,260,200,36)];
@@ -122,7 +125,13 @@
     [NSApp activateIgnoringOtherApps:YES];
     if(self.text && [self.mode isEqualToString:@"editor"]) [self.window makeFirstResponder:self.text];
     [self write];
-    [NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *t){ [self write]; }];
+    [NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *t){
+        if ([self.mode isEqualToString:@"recovery"] && !self.state[@"replaced"] &&
+            [[NSFileManager defaultManager] fileExistsAtPath:[self.oracle stringByAppendingString:@".replace"]]) {
+            self.sort.title=@"Sort by";self.state[@"replaced"]=@YES;
+        }
+        [self write];
+    }];
 }
 @end
 int main(int argc,const char **argv) {

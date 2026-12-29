@@ -110,7 +110,7 @@ def selftest(path):
                 UIElement(1,"Audio","Button",(10,20,100,60),stable_id="audio"),
                 UIElement(2,"Accessibility","Button",(10,80,100,120),stable_id="accessibility"),
                 UIElement(3,"About","Button",(10,140,100,180),stable_id="about")],foreground_hwnd=1),goal)
-            a=agent._decide(stage1,None)
+            a=agent._decide(stage1,None,model_only=True)
             from relay.agent.desktop import Receipt
             chosen=stage1.controls.get(a.get("target"))
             first=a.get("action")=="click" and chosen and chosen.name=="Accessibility"
@@ -119,9 +119,9 @@ def selftest(path):
                 UIElement(4,"Display accessibility","Button",(10,20,100,60),stable_id="display"),
                 UIElement(5,"Keyboard accessibility","Button",(10,80,100,120),stable_id="keyboard"),
                 UIElement(6,"Help","Button",(10,140,100,180),stable_id="help")],foreground_hwnd=1),goal,previous=stage1)
-            a2=agent._decide(stage2,stage1);chosen2=stage2.controls.get(a2.get("target"))
+            a2=agent._decide(stage2,stage1,model_only=True);chosen2=stage2.controls.get(a2.get("target"))
             second=a2.get("action")=="click" and chosen2 and chosen2.name=="Keyboard accessibility"
-            report["tests"]["actual_model_plan"]={"passed":bool(first and second),"first":bool(first),"second":bool(second),"seconds":round(time.monotonic()-t,3),"scope":"Generated states; not live desktop actions"}
+            report["tests"]["actual_model_plan"]={"passed":bool(first and second and agent.task.model_calls==2),"first":bool(first),"second":bool(second),"seconds":round(time.monotonic()-t,3),"scope":"Generated states; model-only (semantic shortcut deliberately disabled); not live desktop actions","model_calls":agent.task.model_calls}
             # Actual model -> natural reply -> native TTS -> local STT smoke
             # test. This is a genuine generated spoken answer, not canned audio.
             t=time.monotonic();answer="";first_token=None
@@ -150,11 +150,14 @@ def selftest(path):
 def main(argv=None):
     if sys.platform!="darwin":return 2
     parser=argparse.ArgumentParser()
-    parser.add_argument("--mac-selftest");parser.add_argument("--mac-menu-smoke");parser.add_argument("--mac-live-benchmark");parser.add_argument("--version",action="store_true")
+    parser.add_argument("--dialogue-benchmark");parser.add_argument("--mac-selftest");parser.add_argument("--mac-menu-smoke");parser.add_argument("--mac-live-benchmark");parser.add_argument("--version",action="store_true")
     args=parser.parse_args(argv)
     if args.version:
         from relay.macos import __version__
         print(__version__);return 0
+    if args.dialogue_benchmark:
+        from relay.agent.dialogue_benchmark import run
+        return run(args.dialogue_benchmark)
     if args.mac_selftest:return selftest(args.mac_selftest)
     if args.mac_live_benchmark:
         from relay.macos.live_benchmark import run

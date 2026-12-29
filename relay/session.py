@@ -374,7 +374,7 @@ class Session:
                     self.last_activity = ""
                 self.runner.last_said = ""
 
-    def _reading_attention_changed(self,current):
+    def _reading_attention_changed(self,current,expected=None):
         expected=getattr(self,"_reading_attention",None)
         # The actual foreground is authoritative. The semantic tree can
         # transiently report another or incomplete window while Edge starts.
@@ -710,6 +710,20 @@ class Session:
         routes = getattr(getattr(self.assistant, "router", None), "routes", ())
         return bool(routes and len(routes) == 1 and self.local_runtime.owns(routes[0]))
 
+    def local_perception_available(self):
+        return self.local_runtime.available()
+
+    def private_router(self):
+        # A screenshot or explicit document summary is private even when the
+        # optional external model is selected for ordinary conversation.
+        from relay.llm import Router
+        route=self.local_runtime.start(cancel=self.cancel)
+        if not route:return None
+        cached=getattr(self,"_private_route",None)
+        if cached is None or cached[0] is not route:
+            self._private_route=(route,Router([route],first_token_timeout=75))
+        return self._private_route[1]
+
     def _agent_permission(self, followup=None):
         if self.store.get_pref("computer_assistance", default="1") == "0":
             self.say("Computer assistance is off. Say enable computer assistance to enable it.", _REQ)
@@ -973,9 +987,10 @@ class Session:
             if provider != "local":
                 route = optional_route(self.store)
                 if route:
-                    self.assistant = Assistant(Router([route], first_token_timeout=45))
+                    from relay.llm.recovery import PrivateFallbackRouter
+                    self.assistant = Assistant(PrivateFallbackRouter(route,self.local_runtime))
                     return True
-            elif self.local_runtime.available():
+            if self.local_runtime.available():
                 if not self.uses_local_ai():
                     self.say("Preparing the private on-device AI. This may take a few seconds.", _REQ)
                     route = self.local_runtime.start(self.cancel)
@@ -998,11 +1013,29 @@ class Session:
     def ask(self, question: str, page_text: str = ""):
         """Stream an AI answer, speaking each sentence the moment it's complete. A
         suggested command is announced and then run through the normal safety gate."""
+        # A conversation has its own generation, independent of the reader.
+        # Switching tabs stops page-specific summaries but not an unrelated
+        # answer. A stale worker cannot speak after a newer question begins.
+        self._answer_cancel.set()
+        answer_cancel=threading.Event()
+        self._answer_cancel=answer_cancel
+        self.reader.stop()
+        if self.speech is not None and hasattr(self.speech,"cancel_categories"):
+            self.speech.cancel_categories("reader","ambient","progress","requested")
+        page_scope=self.screen_scope() if page_text else None
+        from relay.reading.attention import identity,changed
+        page_attention=identity(getattr(self.worker,"live",None)) if page_text else None
+        def valid():
+            if self._answer_cancel is not answer_cancel or answer_cancel.is_set() or self.emergency.is_engaged:return False
+            if page_text and (self.screen_scope()!=page_scope or (page_attention and changed(page_attention,identity(getattr(self.worker,"live",None))))):
+                answer_cancel.set();return False
+            return True
         if self.assistant is None or (self.local_runtime.available() and
                 self.store.get_pref("ai_provider", default="local") == "local" and not self.uses_local_ai()):
             self.reload_assistant()
+        if not valid():return []
         if self.assistant is None:
-            # Perplexity Computer voice answering fallback: knowledge & web synthesis
+            # Local knowledge fallback: knowledge & web synthesis
             if page_text:
                 summary = self.knowledge.summarize_text(page_text)
                 self.say(f"Here is a summary of the page: {summary}", _REQ)
@@ -1021,14 +1054,24 @@ class Session:
                 _REQ,
             )
             return []
-        self._answer_cancel.clear()
         first = threading.Event()
-
+        assistant=self.assistant
+        if page_text and hasattr(getattr(assistant,"router",None),"routes") and not self.uses_local_ai():
+            from relay.llm import Assistant
+            private=self.private_router()
+            if private is None:
+                self.say(self.knowledge.summarize_text(page_text),_REQ)
+                return []
+            assistant=Assistant(private)
         def speak(sentence: str) -> None:
-            if self._answer_cancel.is_set():
-                return
+            if not valid():return
             first.set()
-            self._speak_part(sentence, None)
+            self._emit("narration.say",{"text":sentence})
+            if self.speech is not None:
+                if hasattr(self.speech,"cancel_categories"):
+                    self.speech.say(sentence,category="requested",valid=valid)
+                else:self.speech.say(sentence)
+            elif self._speak is not None:self._speak(sentence)
 
         done = threading.Event()
 
@@ -1036,7 +1079,7 @@ class Session:
             from relay.audio.earcons import earcon
 
             wait = 1.2
-            while not done.wait(wait) and not first.is_set():
+            while not done.wait(wait) and not first.is_set() and valid():
                 if self.speech is not None:
                     self.speech.play(*earcon("heard"))
                 self._emit("assistant.thinking", {})
@@ -1047,26 +1090,26 @@ class Session:
         try:
             mode = getattr(self, "mode", "general")
             try:
-                kind, payload = self.assistant.respond(
+                kind, payload = assistant.respond(
                     question,
                     speak,
                     context=self._assistant_context(),
                     page_text=page_text,
                     task_mode=mode,
-                    cancel=self._answer_cancel,
+                    cancel=answer_cancel,
                 )
             except TypeError:
-                kind, payload = self.assistant.respond(
+                kind, payload = assistant.respond(
                     question,
                     speak,
                     context=self._assistant_context(),
                     page_text=page_text,
-                    cancel=self._answer_cancel,
+                    cancel=answer_cancel,
                 )
         finally:
             done.set()
             self._answering = False
-        if self._answer_cancel.is_set() or self.emergency.is_engaged:
+        if not valid():
             return []
         if kind == "command" and payload:
             self.say(f"I understood that as: {payload}.", _REQ)

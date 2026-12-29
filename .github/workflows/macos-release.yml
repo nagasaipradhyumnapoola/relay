@@ -93,7 +93,21 @@ jobs:
         run: |
           python packaging/build_mac_benchmark.py
           dist/Relay.app/Contents/MacOS/Relay --mac-live-benchmark "release/mac-${{ matrix.arch }}-live-validation.json"
-          python -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["passed"] == 5 and r["attempted"] == 5' "release/mac-${{ matrix.arch }}-live-validation.json"
+          python -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["passed"] == 6 and r["attempted"] == 6' "release/mac-${{ matrix.arch }}-live-validation.json"
+      - name: Verify packaged voice conversation, follow-up and interruption
+        timeout-minutes: 10
+        env:
+          RELAY_BENCHMARK_DISPOSABLE: '1'
+          RELAY_LOCAL_CPU_ONLY: '1'
+          RELAY_OFFLINE: '1'
+          RELAY_DATA_DIR: ${{ runner.temp }}/relay-dialogue-mac
+          HF_HUB_OFFLINE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          dist/Relay.app/Contents/MacOS/Relay --dialogue-benchmark "release/mac-${{ matrix.arch }}-dialogue-validation.json"
+          python -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["passed"] == 3 and r["attempted"] == 3' "release/mac-${{ matrix.arch }}-dialogue-validation.json"
       - name: Make DMG
         env:
           ASSET: ${{ matrix.asset }}
@@ -119,7 +133,7 @@ jobs:
             exit 0
           fi
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "Relay $VERSION for Mac ($ARCH)" --notes "Native Mac accessibility adapter, shared adaptive planner, offline voice and model. Ad-hoc signed, not Apple-notarized. Drag Relay to Applications; permit Accessibility, Microphone and Screen Recording in System Settings. See the attached packaged validation report. This is not an independent human-use or Skydive parity certification."
-          gh release upload "$TAG" "release/$ASSET" "release/$ASSET.sha256" "release/mac-$ARCH-validation.json" "release/mac-$ARCH-menu-validation.json" "release/mac-$ARCH-live-validation.json" --clobber
+          gh release upload "$TAG" "release/$ASSET" "release/$ASSET.sha256" "release/mac-$ARCH-validation.json" "release/mac-$ARCH-menu-validation.json" "release/mac-$ARCH-live-validation.json" "release/mac-$ARCH-dialogue-validation.json" --clobber
           gh release edit "$TAG" --draft=false --latest=false
       - name: Upload test report even on failure
         if: always()

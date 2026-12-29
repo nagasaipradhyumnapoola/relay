@@ -45,6 +45,7 @@ def test_local_runtime_uses_loopback_and_random_key(tmp_path, monkeypatch):
 
 
 def test_provider_key_optional_and_secure(monkeypatch):
+    monkeypatch.delenv("RELAY_OFFLINE",raising=False)  # no network I/O; inspect explicit route config
     store=MemoryStore(connect(":memory:"))
     secrets={}
     monkeypatch.setattr("relay.memory.secrets.save_secret",lambda n,k:secrets.update({n:k}))
@@ -54,6 +55,8 @@ def test_provider_key_optional_and_secure(monkeypatch):
     assert save_provider(store,"Gemini","example-key-only-for-test")[0]
     route=optional_route(store)
     assert route.api_key=="example-key-only-for-test"
+    monkeypatch.setenv("RELAY_OFFLINE","1");assert optional_route(store) is None
+    monkeypatch.delenv("RELAY_OFFLINE",raising=False)
     assert route.base_url.startswith("https://generativelanguage.googleapis.com")
     assert store.get_pref("agent_screen_consent")=="0"
     assert not save_provider(store,"Custom","key","http://example.com/v1","test-model")[0]

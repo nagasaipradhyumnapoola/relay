@@ -84,7 +84,7 @@ def _wait_window(fragment,timeout=20):
     return None
 
 
-def _server(sentence,hits,revision,sort_events=None,visual_ready=None):
+def _server(sentence,hits,revision,sort_events=None,visual_ready=None,recovery_signal=None,recovery_events=None):
     source=("<!doctype html><title>Relay benchmark source</title><main><h1>Source</h1>"
             f"<p>{sentence}</p></main>")
     # Randomize the real target location so the oracle cannot be passed by
@@ -113,6 +113,23 @@ requestAnimationFrame(()=>requestAnimationFrame(()=>fetch('/ready',{method:'POST
 };
 function choose(order){fetch('/sort-event',{method:'POST',body:order});document.getElementById('order').textContent='Current order: '+order+' first';document.getElementById('panel').innerHTML='';}
 </script>"""
+    recovery_page="""<!doctype html><title>Relay benchmark recovery</title>
+<main><h1>Records</h1><button id="sort">Sort records</button>
+<section id="panel"></section><p id="order">Current order: alphabetical</p></main>
+<script>
+let replaced=false;
+const initial=document.getElementById('sort');
+initial.onclick=()=>fetch('/recovery-event',{method:'POST',body:'old_clicked'});
+setInterval(async()=>{if(!replaced&&(await(await fetch('/replace')).text())==='1'){
+ replaced=true;
+ const fresh=initial.cloneNode(false);fresh.textContent='Sort by';
+ fresh.onclick=()=>{fetch('/recovery-event',{method:'POST',body:'menu'});
+ document.getElementById('panel').innerHTML='<button id="new">Newest first</button>';
+ document.getElementById('new').onclick=()=>{fetch('/recovery-event',{method:'POST',body:'newest'});
+ document.getElementById('order').textContent='Current order: newest first';document.getElementById('panel').innerHTML='';};};
+ initial.replaceWith(fresh);await fetch('/recovery-event',{method:'POST',body:'replaced'});
+}},100);
+</script>"""
     attention="""<!doctype html><title>Relay benchmark attention</title><main id="content">
 <h1>Current reading</h1><p>The old article describes a quiet river and a yellow boat.</p></main>
 <script>let updated=false;setInterval(async()=>{if(!updated&&(await(await fetch('/revision')).text())==='1'){
@@ -120,20 +137,24 @@ updated=true;document.getElementById('content').innerHTML='<h1>Current reading</
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*_): pass
         def do_GET(self):
+            if self.path=="/replace":
+                self.send_response(200);self.send_header("Cache-Control","no-store");self.end_headers();self.wfile.write(b"1" if recovery_signal and recovery_signal.is_set() else b"0");return
             if self.path=="/revision":
                 self.send_response(200);self.send_header("Cache-Control","no-store");self.end_headers();self.wfile.write(b"1" if revision.is_set() else b"0");return
-            if self.path not in ("/source","/visual","/attention","/sort"):
+            if self.path not in ("/source","/visual","/attention","/sort","/recovery"):
                 self.send_error(404);return
-            data={"/source":source,"/visual":visual,"/attention":attention,"/sort":sort_page}[self.path].encode()
+            data={"/source":source,"/visual":visual,"/attention":attention,"/sort":sort_page,"/recovery":recovery_page}[self.path].encode()
             self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8");self.end_headers();self.wfile.write(data)
         def do_POST(self):
-            if self.path not in ("/hit","/sort-event","/ready") or int(self.headers.get("Content-Length",0))>20:
+            if self.path not in ("/hit","/sort-event","/ready","/recovery-event") or int(self.headers.get("Content-Length",0))>20:
                 self.send_error(400);return
             hit=self.rfile.read(int(self.headers.get("Content-Length",0))).decode("ascii","ignore")
             if self.path=="/ready" and hit=="visual" and visual_ready is not None:
                 visual_ready.set()
             elif self.path=="/hit" and hit in ("correct","wrong"):
                 hits.append(hit)
+            elif self.path=="/recovery-event" and recovery_events is not None and hit in ("replaced","menu","newest","old_clicked"):
+                recovery_events.append(hit)
             elif self.path=="/sort-event" and sort_events is not None and hit in ("menu","newest","oldest"):
                 sort_events.append(hit)
             self.send_response(204);self.end_headers()
@@ -172,7 +193,7 @@ def run(report_path):
         suffix=uuid.uuid4().hex[:5]
         expected=f"The amber lantern rests beside the cedar shelf, marker {suffix}."
         target=work/"relay-bench-destination.txt";target.write_text("",encoding="utf-8")
-        hits=[];sort_events=[];revision=threading.Event();visual_ready=threading.Event();server=_server(expected,hits,revision,sort_events,visual_ready)
+        hits=[];sort_events=[];revision=threading.Event();visual_ready=threading.Event();recovery_signal=threading.Event();recovery_events=[];server=_server(expected,hits,revision,sort_events,visual_ready,recovery_signal,recovery_events)
         url=f"http://127.0.0.1:{server.server_port}"
         try:
             session=Session(speak=lambda _t:None,db_path=":memory:",apps=AppCatalog(entries=[AppEntry("Notepad","notepad.exe")]))
@@ -251,6 +272,37 @@ def run(report_path):
                     request_close(source.hwnd)
                 except Exception:
                     pass
+            # Force a real external UI change after the first grounded action
+            # is chosen, before execution. The browser independently records
+            # whether the obsolete or fresh native control received input.
+            browser=subprocess.Popen([str(edge),f"--user-data-dir={work/'recovery'}","--no-first-run","--disable-sync","--disable-background-networking",f"--app={url}/recovery"])
+            processes.append(browser)
+            recovery_window=_wait_window("Relay benchmark recovery")
+            if recovery_window:
+                agent=session.desktop_agent;original=agent._decide;injected=False;begin=time.monotonic()
+                def changing(frame,previous):
+                    nonlocal injected
+                    action=original(frame,previous)
+                    target=frame.controls.get(action.get("target"))
+                    if not injected and target and target.name=="Sort records":
+                        injected=True;recovery_signal.set();deadline=time.monotonic()+5
+                        while time.monotonic()<deadline:
+                            observed=agent._observe()
+                            if "replaced" in recovery_events and observed and any(e.name=="Sort by" for e in observed.elements):break
+                            time.sleep(.10)
+                    return action
+                agent._decide=changing
+                try:agent.start("Sort the records by newest modification first")
+                finally:agent._decide=original
+                deadline=time.monotonic()+2
+                while "newest" not in recovery_events and time.monotonic()<deadline:time.sleep(.05)
+                t=agent.task
+                ok=injected and recovery_events==["replaced","menu","newest"] and t.recovery_count>=1 and any(r.state=="stale" for r in t.receipts) and t.state=="finished"
+                report["tasks"].append({"name":"native_stale_target_recovery","status":"passed" if ok else "failed","seconds":round(time.monotonic()-begin,2),"events":recovery_events,"state":t.state,"reason":t.reason,"receipts":[{"action":r.action,"state":r.state,"subject":r.subject} for r in t.receipts],"recovery_count":t.recovery_count})
+                from relay.system.windows import request_close
+                try:request_close(recovery_window.hwnd)
+                except Exception:pass
+            else:report["tasks"].append({"name":"native_stale_target_recovery","status":"skipped","reason":"No observable recovery fixture"})
             browser=subprocess.Popen([str(edge),f"--user-data-dir={work/'attention'}","--no-first-run","--disable-sync","--disable-background-networking",f"--app={url}/attention"])
             processes.append(browser)
             window=_wait_window("Relay benchmark attention")

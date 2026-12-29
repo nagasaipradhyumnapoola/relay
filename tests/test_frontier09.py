@@ -284,3 +284,35 @@ def test_independent_transfer_oracle_requires_stable_exact_disk_content(tmp_path
         timer.join()
     dst.write_text(text+" EXTRA",encoding="utf-8")
     assert not score_transfer_settled(dst,text,timeout=.25)
+
+def test_navigation_hierarchy_uses_current_native_evidence_without_model():
+    from relay.agent.navigation import action_for, intent, evidence
+    goal="Show the keyboard accessibility options in this app."
+    phase1=Frame.build(snap(1,button("Accessibility"),button("Audio",2)),goal)
+    a=action_for(goal,phase1,[])
+    assert phase1.controls[a["target"]].name=="Accessibility"
+    receipts=[Receipt("click","observed","panel opened",subject="Accessibility")]
+    phase2=Frame.build(snap(2,button("Keyboard accessibility",3),button("Display accessibility",4)),goal)
+    a=action_for(goal,phase2,receipts)
+    assert phase2.controls[a["target"]].name=="Keyboard accessibility"
+    receipts.append(Receipt("click","observed","changed",subject="Keyboard accessibility"))
+    phase3=Frame.build(snap(3,UIElement(5,"Keyboard accessibility enabled","Text",(0,0,200,20))),goal)
+    assert action_for(goal,phase3,receipts)["action"]=="done"
+    assert not evidence(intent(goal),phase3,[])
+
+def test_navigation_abstains_for_ambiguous_mixed_and_mutating_goals():
+    from relay.agent.navigation import action_for, intent
+    goal="Show the keyboard accessibility options in this app."
+    assert action_for(goal,Frame.build(snap(1,button("Keyboard"),button("Accessibility",2)),goal),[]) is None
+    for g in ["Show the keyboard options and delete everything","Change keyboard settings","Open security settings","Open Calculator"]:
+        assert intent(g) is None
+    toggle=replace(button("Keyboard accessibility"),states={"toggled":False})
+    assert action_for(goal,Frame.build(snap(1,toggle),goal),[]) is None
+    assert action_for(goal,Frame.build(snap(1,button("Keyboard accessibility")),goal),[Receipt("click","observed","already activated",subject="Keyboard accessibility")]) is None
+
+def test_stale_navigation_and_sort_can_recover_without_repeating_a_mutation():
+    from relay.agent.ordering import action_for
+    goal="Sort the records by newest modification first"
+    f=Frame.build(snap(1,button("Sort by")),goal)
+    assert action_for(goal,f,[Receipt("click","stale","no input",subject="Sort records")])["action"]=="click"
+    assert action_for(goal,f,[Receipt("click","observed","input sent",subject="Sort records")]) is None

@@ -188,3 +188,25 @@ def test_metal_failure_automatically_recovers_cpu(monkeypatch,tmp_path):
     assert first[first.index("--n-gpu-layers")+1]=="99"
     assert second[second.index("--n-gpu-layers")+1]=="0"
     runtime.close()
+
+def test_unstructured_voice_dialogue_is_not_desktop_input():
+    from relay.intent import parse
+    from relay.intent.dialogue import is_dialogue
+    for text in ("What country is that city in?","Explain why the sky appears blue.","Tell me a joke.","Hello","What is three plus four?"):
+        assert is_dialogue(text,parse(text).kind),text
+    for text in ("Could you open TextEdit?","Sort the records by newest first","Click the next button"):
+        assert not is_dialogue(text,parse(text).kind),text
+
+def test_mac_navigation_hierarchy_no_model_needed():
+    from relay.agent.desktop import DesktopAgent,Frame,Task,Receipt
+    s=NS(assistant=NS(router=NS(stream=Mock(side_effect=AssertionError("model not needed")))),uses_local_ai=lambda:True,cancel=threading.Event())
+    goal="Show the keyboard accessibility options in this app."
+    a=DesktopAgent(s);a.task=Task(goal)
+    first=element(name="Accessibility")
+    f=Frame.build(snap(first),goal)
+    result=a._decide(f,None)
+    assert f.controls[result["target"]].name=="Accessibility"
+    a.task.receipts.append(Receipt("click","observed","panel",subject="Accessibility"))
+    f=Frame.build(snap(element(name="Keyboard accessibility")),goal)
+    result=a._decide(f,None)
+    assert f.controls[result["target"]].name=="Keyboard accessibility"

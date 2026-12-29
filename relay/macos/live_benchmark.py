@@ -121,7 +121,26 @@ def run(report_path):
         def settings():
             launch("settings");agent.start("Show the keyboard accessibility options in this app")
             result=read("settings")
-            return result.get("keyboardOpened") is True and result.get("accessibilityOpened") is True,{"oracle":result,"agent_state":agent.task.state,"model_calls":agent.task.model_calls}
+            return result.get("keyboardOpened") is True and result.get("accessibilityOpened") is True and agent.task.state=="finished",{"oracle":result,"agent_state":agent.task.state,"model_calls":agent.task.model_calls,"reason":agent.task.reason,"receipts":[(r.action,r.state,r.subject) for r in agent.task.receipts]}
+        def recovery():
+            launch("recovery");original=agent._decide;injected=False
+            def changing(frame,previous):
+                nonlocal injected
+                action=original(frame,previous)
+                target=frame.controls.get(action.get("target"))
+                if not injected and target and target.name=="Sort records":
+                    injected=True;(root/"recovery.json.replace").touch()
+                    def replaced():
+                        snap=fresh()
+                        return read("recovery").get("replaced") and snap and any(e.name=="Sort by" for e in snap.elements)
+                    wait_for(replaced,5)
+                return action
+            agent._decide=changing
+            try:agent.start("Sort the records by newest modification first")
+            finally:agent._decide=original
+            result=read("recovery");t=agent.task
+            passed=injected and result.get("replaced") and not result.get("oldClicked") and result.get("order")==["Birch","Cedar","Amber"] and t.recovery_count>=1 and any(r.state=="stale" for r in t.receipts) and t.state=="finished"
+            return passed,{"oracle":result,"agent_state":t.state,"reason":t.reason,"recovery_count":t.recovery_count,"receipts":[(r.action,r.state,r.subject) for r in t.receipts]}
         def reading():
             launch("reading")
             events.clear();session.set_blind(True);session.stop_speaking()
@@ -141,7 +160,7 @@ def run(report_path):
             session.set_blind(False)
             return stopped and blue and not stale and not overlap,{"old_stopped":stopped,"new_started":blue,"stale_after_switch":stale,"overlap":bool(overlap),"stop_latency_seconds":round(ended[0],3) if ended else None}
         try:
-            for name,fn in [("cross_application",cross),("sort",sort),("visual",visual),("adaptive_two_step",settings),("current_document_reading",reading)]:
+            for name,fn in [("cross_application",cross),("sort",sort),("visual",visual),("adaptive_two_step",settings),("native_stale_target_recovery",recovery),("current_document_reading",reading)]:
                 run_case(name,fn)
         finally:
             session.close()

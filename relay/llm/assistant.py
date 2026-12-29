@@ -237,7 +237,8 @@ class Assistant:
         tail = _clean_for_speech(pending)
         if tail:
             speak(tail)
-        self._remember(utterance, full.strip())
+        if not (cancel is not None and cancel.is_set()):
+            self._remember(utterance, full.strip())
         return "answer", full.strip()
 
     @staticmethod

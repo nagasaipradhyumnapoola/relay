@@ -63,7 +63,7 @@ jobs:
           python -m relay --live-benchmark SOURCE_BENCHMARK_RESULTS.json
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path SOURCE_BENCHMARK_RESULTS.json)) { throw "Source live benchmark did not produce a report" }
           $result = Get-Content SOURCE_BENCHMARK_RESULTS.json -Raw | ConvertFrom-Json
-          foreach ($name in @("cross_application","visual","sort")) {
+          foreach ($name in @("cross_application","visual","sort","native_stale_target_recovery")) {
             if (-not ($result.tasks | Where-Object { $_.name -eq $name -and $_.status -eq "passed" })) { throw "Source live automation preflight failed: $name" }
           }
       - name: Freeze Relay and create payload
@@ -128,6 +128,21 @@ jobs:
           }
           Write-Host "Eyes-free acceptance: $($result.passed)/$($result.attempted) attempted; status $($result.status)"
           if ($result.passed -ne 7 -or $result.attempted -ne 7) { throw "The complete eyes-free Windows acceptance suite must pass before publication" }
+      - name: Verify packaged voice conversation, context retention and interruption
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $extract = "$env:RUNNER_TEMP/relay-extracted"
+          $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-dialogue-data"
+          $env:RELAY_OFFLINE = "1"
+          $env:HTTP_PROXY = "http://127.0.0.1:9"
+          $env:HTTPS_PROXY = "http://127.0.0.1:9"
+          $env:RELAY_BENCHMARK_DISPOSABLE = "1"
+          $report = Join-Path (Resolve-Path release).Path "DIALOGUE_RESULTS.json"
+          & "$extract/relay-cli.exe" --dialogue-benchmark $report
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $report)) { throw "Packaged voice dialogue failed" }
+          $result = Get-Content $report -Raw | ConvertFrom-Json
+          if ($result.passed -ne 3 -or $result.attempted -ne 3) { throw "All dialogue checks must pass" }
       - name: Score actual bundled model on generated semantic and visual tasks
         shell: pwsh
         timeout-minutes: 15
@@ -160,7 +175,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $report)) { throw "Benchmark runner did not produce a report" }
           $result = Get-Content $report -Raw | ConvertFrom-Json
           Write-Host "Live independently scored tasks: $($result.passed)/$($result.attempted) attempted; status $($result.status)"
-          foreach ($name in @("cross_application","visual","sort")) {
+          foreach ($name in @("cross_application","visual","sort","native_stale_target_recovery")) {
             if (-not ($result.tasks | Where-Object { $_.name -eq $name -and $_.status -eq "passed" })) {
               throw "Required new live automation check failed: $name"
             }
@@ -169,7 +184,7 @@ jobs:
         id: verified_checksums
         shell: pwsh
         run: |
-          Get-FileHash release/Relay-Setup.exe,release/relay-windows-x64.zip,release/BENCHMARK_RESULTS.json,release/PLANNER_RESULTS.json,release/ACCESSIBILITY_RESULTS.json | ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content -Encoding ascii release/SHA256SUMS.txt
+          Get-FileHash release/Relay-Setup.exe,release/relay-windows-x64.zip,release/BENCHMARK_RESULTS.json,release/PLANNER_RESULTS.json,release/ACCESSIBILITY_RESULTS.json,release/DIALOGUE_RESULTS.json | ForEach-Object { "$($_.Hash.ToLower())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content -Encoding ascii release/SHA256SUMS.txt
       - name: Publish verified release assets
         shell: pwsh
         env:
@@ -180,7 +195,7 @@ jobs:
           $bench = Get-Content release/BENCHMARK_RESULTS.json -Raw | ConvertFrom-Json
           $planner = Get-Content release/PLANNER_RESULTS.json -Raw | ConvertFrom-Json
           $access = Get-Content release/ACCESSIBILITY_RESULTS.json -Raw | ConvertFrom-Json
-          $notes = "Windows 10/11 x64. Free unsigned single-file installer with offline speech and local Qwen3-VL 2B AI. No personal key, model download, account or setup wizard required. Faster explicit visual grounding, verified state-setting, clipboard-free goal-derived exact text transfers to an identified local editor, and more responsive task redirection. Independent browser-to-native-editor, two-step sort, and randomized visual click checks required. Exact local sequences and selected-text transfers without model inference, compact semantic planning, bounded recovery, coalesced desktop events, full-content reading revision checks. Pixel-only actions require spoken confirmation; no claim of guaranteed arbitrary task success. Automated offline speech and vision smoke tests passed. Prioritized single audio output, pre-synthesized reading, unbiased wider-beam long-goal and acoustic-content decoding, generation-safe, content-confirmed document watching, same-window read retry, and non-blocking action feedback. All seven eyes-free acceptance cases required before release. Eyes-free acceptance: $($access.passed)/$($access.attempted) attempted, status $($access.status); see ACCESSIBILITY_RESULTS.json for actual-model PCM and live GUI results. No physical microphone/speaker or blind-user trial; skipped cases are not passes. Live benchmark: $($bench.passed)/$($bench.attempted) attempted, status $($bench.status). Inspect BENCHMARK_RESULTS.json (skipped/unavailable cases are not passes). Production planner cascade synthetic score: $($planner.passed)/$($planner.attempted) attempted, status $($planner.status); see PLANNER_RESULTS.json. Synthetic states are NOT real desktop actions. This is a small acceptance suite, not OSWorld or proof of Skydive parity. SHA-256 checksums included."
+          $notes = "Windows 10/11 x64. Free unsigned single-file installer with offline speech and local Qwen3-VL 2B AI. No personal key, model download, account or setup wizard required. Faster explicit visual grounding, verified state-setting, clipboard-free goal-derived exact text transfers to an identified local editor, and more responsive task redirection. Independent browser-to-native-editor, two-step sort, and randomized visual click checks required. Exact local sequences and selected-text transfers without model inference, compact semantic planning, bounded recovery, coalesced desktop events, full-content reading revision checks. Pixel-only actions require spoken confirmation; no claim of guaranteed arbitrary task success. Automated offline speech and vision smoke tests passed. Prioritized single audio output, pre-synthesized reading, unbiased wider-beam long-goal and acoustic-content decoding, generation-safe, content-confirmed document watching, same-window read retry, and non-blocking action feedback. All seven eyes-free acceptance cases required before release. Eyes-free acceptance: $($access.passed)/$($access.attempted) attempted, status $($access.status); see ACCESSIBILITY_RESULTS.json for actual-model PCM and live GUI results. No physical microphone/speaker or blind-user trial; skipped cases are not passes. Live benchmark: $($bench.passed)/$($bench.attempted) attempted, status $($bench.status). Inspect BENCHMARK_RESULTS.json (skipped/unavailable cases are not passes). Production planner cascade synthetic score: $($planner.passed)/$($planner.attempted) attempted, status $($planner.status); see PLANNER_RESULTS.json. Synthetic states are NOT real desktop actions. This is a small acceptance suite, not OSWorld or proof of Skydive parity. Independent real stale-target recovery is required, with no obsolete input. Packaged local AI conversation, follow-up memory and interruption must pass; see DIALOGUE_RESULTS.json. SHA-256 checksums included."
           # GitHub's workflow token cannot tag certain stale commits containing
           # workflow changes. Publish only if this verified build is still HEAD.
           $head = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/main" --jq ".object.sha"
@@ -193,7 +208,7 @@ jobs:
             $existing = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$tag" --jq ".object.sha" 2>$null
             if ($LASTEXITCODE -eq 0 -and $existing.Trim() -ne $env:GITHUB_SHA) { throw "Existing tag does not identify this verified build" }
           }
-          gh release upload $tag release/Relay-Setup.exe release/relay-windows-x64.zip release/BENCHMARK_RESULTS.json release/PLANNER_RESULTS.json release/ACCESSIBILITY_RESULTS.json release/SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --clobber
+          gh release upload $tag release/Relay-Setup.exe release/relay-windows-x64.zip release/BENCHMARK_RESULTS.json release/PLANNER_RESULTS.json release/ACCESSIBILITY_RESULTS.json release/DIALOGUE_RESULTS.json release/SHA256SUMS.txt --repo "$env:GITHUB_REPOSITORY" --clobber
           if ($LASTEXITCODE -ne 0) { throw "Release asset upload failed" }
           gh release edit $tag --repo "$env:GITHUB_REPOSITORY" --draft=false --prerelease=false --latest --title "Relay $version - Windows x64" --notes "$notes"
           if ($LASTEXITCODE -ne 0) { throw "Release publication failed" }

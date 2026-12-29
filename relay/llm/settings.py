@@ -48,6 +48,8 @@ def save_provider(store, provider, key="", url="", model=""):
 
 
 def optional_route(store):
+    from relay.envfile import offline_forced
+    if offline_forced():return None
     from relay.llm.client import Route
     from relay.memory.secrets import get_secret
     provider = store.get_pref("ai_provider", default="local")

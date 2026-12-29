@@ -22,6 +22,7 @@ from relay.agent.fastpath import compile_steps, ground
 from relay.perception.visual_grounding import direct_target, locate
 from relay.agent.transfer import parse_transfer, action_for, extract_match
 from relay.agent.ordering import action_for as order_action, intent as order_intent, evidence as order_evidence
+from relay.agent.navigation import action_for as navigation_action, intent as navigation_intent, evidence as navigation_evidence
 
 MAX_STEPS = 65
 MAX_SECONDS = 420
@@ -470,7 +471,7 @@ class DesktopAgent:
         return bool(getattr(self.s,"uses_local_ai",lambda:False)() or
                     getattr(self.s,"local_perception_available",lambda:False)())
 
-    def _decide(self, frame, previous):
+    def _decide(self, frame, previous, *, model_only=False):
         messages = [{"role":"system","content":PROMPT}, {"role":"user","content":json.dumps({
             "goal": self.task.goal,
             "platform": getattr(self.s,"platform_name","windows"),
@@ -483,7 +484,7 @@ class DesktopAgent:
         router = self.s.assistant.router
         local = bool(getattr(self.s, "uses_local_ai", lambda: False)())
         private=self._private_perception()
-        transfer=parse_transfer(self.task.goal,self._editor_aliases) if private else None
+        transfer=parse_transfer(self.task.goal,self._editor_aliases) if private and not model_only else None
         if transfer:
             next_action=action_for(transfer,frame,self.task.workspace,self.task.receipts)
             if next_action:
@@ -495,14 +496,16 @@ class DesktopAgent:
         self._visual_frame = None
         self._direct_visual = False
         self._trusted_question = ""
-        ordering=order_action(self.task.goal,frame,self.task.receipts)
+        ordering=order_action(self.task.goal,frame,self.task.receipts) if not model_only else None
         if ordering:
             if ordering["action"]=="ask":
                 self._trusted_question="Several sort options match. Please specify the exact control or column."
             return ordering
+        navigation=navigation_action(self.task.goal,frame,self.task.receipts) if not model_only else None
+        if navigation:return navigation
         # Exact named window goals can be solved without spending a model call.
         steps=compile_steps(self.task.goal)
-        if not self.task.receipts and len(steps)==1 and steps[0].action=="switch_title":
+        if not model_only and not self.task.receipts and len(steps)==1 and steps[0].action=="switch_title":
             result=ground(steps[0],frame)
             return result or {"action":"ask","message":"The exact window is not uniquely available."}
         if private and (self._force_visual or visual_goal or not frame.controls or
@@ -1083,6 +1086,10 @@ class DesktopAgent:
                     order=order_intent(t.goal)
                     if order and order_evidence(order,frame):
                         self._state("finished","The current visible sort state matches the requested order.")
+                        break
+                    nav=navigation_intent(t.goal)
+                    if nav and navigation_evidence(nav,frame,t.receipts):
+                        self._state("finished","The requested destination is visible and verified on the current screen.")
                         break
                     # A model assertion is not proof. Require current observed evidence plus
                     # at least a verified/observed action. Report exactly what we can confirm.
