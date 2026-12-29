@@ -1,0 +1,36 @@
+name: Mac native acoustic blind-mode toggle
+on:
+  push:
+    branches: [relay-mac-voice-toggle-qa]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install -r packaging/mac-requirements.txt
+          python -m pip install -e .
+          python -m pytest tests/test_macos.py -o addopts="" -q
+      - run: python packaging/fetch_mac_models.py
+      - run: python packaging/build_mac_benchmark.py
+      - name: Independent live AppKit fixture acceptance
+        env:
+          RELAY_BENCHMARK_DISPOSABLE: '1'
+          RELAY_LOCAL_CPU_ONLY: '1'
+          RELAY_OFFLINE: '1'
+          RELAY_DATA_DIR: ${{ runner.temp }}/relay-mac-qa
+          HF_HUB_OFFLINE: '1'
+        run: python -m relay.macos.live_benchmark MAC_LIVE_RESULTS.json
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-live-validation
+          path: MAC_LIVE_RESULTS.json
+          if-no-files-found: ignore

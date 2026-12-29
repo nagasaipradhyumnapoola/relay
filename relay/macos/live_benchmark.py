@@ -159,8 +159,44 @@ def run(report_path):
             ended=[e[3]-switch for e in events if e[0]=="play_end" and e[1]=="reader" and "Amber article" in e[2] and not e[4].get("completed")]
             session.set_blind(False)
             return stopped and blue and not stale and not overlap,{"old_stopped":stopped,"new_started":blue,"stale_after_switch":stale,"overlap":bool(overlap),"stop_latency_seconds":round(ended[0],3) if ended else None}
+        def voice_toggle():
+            from relay.audio import WhisperSTT
+            from relay.agent.accessibility_benchmark import pcm16
+            from relay.loop import Dispatcher, VoiceLoop
+            from relay.core import EventBus
+            # Use the production dispatcher and recognizer with synthesized human-language
+            # commands; the reader must be active against a real AppKit article.
+            launch("reading");events.clear()
+            session.set_blind(True);session.stop_speaking()
+            session._read()
+            if not wait_for(lambda:any(e[0]=="play_start" and e[1]=="reader" for e in events),8):
+                return False,{"reason":"Initial article did not speak"}
+            bus=EventBus();heard=[];bus.subscribe("voice.heard",lambda e:heard.append(e.data.get("text","")))
+            dispatcher=Dispatcher(session);tts=MacTTS()
+            voice=VoiceLoop(dispatcher.submit,stt=WhisperSTT(),speech=speech,bus=bus,threaded=False,interrupt=session.stop_speaking);voice.headphones=True
+            def command(text):
+                audio,sr=tts.synth_to_array(text)
+                voice.on_utterance(pcm16(audio,sr),True)
+            try:
+                # Restart reading after initializing the decoder to ensure active speech.
+                session.stop_speaking();events.clear();session._read()
+                if not wait_for(lambda:any(e[0]=="play_start" and e[1]=="reader" for e in events),8):
+                    return False,{"reason":"Fresh article did not speak"}
+                command("Blind mode off")
+                off=wait_for(lambda:not session.accessibility_mode and session._watch is None and not dispatcher.busy,10)
+                at=time.perf_counter()
+                speech.wait_idle(4)
+                stale=sum(e[0]=="play_start" and e[1]=="reader" and e[3]>at+.25 for e in events)
+                command("Blind mode on")
+                on=wait_for(lambda:session.accessibility_mode and not dispatcher.busy,10)
+                session.stop_speaking();at=time.perf_counter()
+                command("Read the page")
+                resumed=wait_for(lambda:any(e[0]=="play_start" and e[1]=="reader" and e[3]>=at and "Amber article" in e[2] for e in events),10)
+                return off and on and resumed and not stale and not overlap,{"off_cleared_reader":off,"enabled_again":on,"current_content_resumed":resumed,"stale_chunks":stale,"overlap":bool(overlap),"recognized_commands":heard}
+            finally:
+                dispatcher.stop();session.stop_speaking()
         try:
-            for name,fn in [("cross_application",cross),("sort",sort),("visual",visual),("adaptive_two_step",settings),("native_stale_target_recovery",recovery),("current_document_reading",reading)]:
+            for name,fn in [("cross_application",cross),("sort",sort),("visual",visual),("adaptive_two_step",settings),("native_stale_target_recovery",recovery),("current_document_reading",reading),("voice_blind_mode_toggle",voice_toggle)]:
                 run_case(name,fn)
         finally:
             session.close()
