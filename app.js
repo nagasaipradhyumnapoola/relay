@@ -190,8 +190,20 @@
     .then(r => { if (!r.ok) throw Error('Release listing unavailable'); return r.json(); })
     .then(releases => {
       let available = 0;
+      // Release API ordering can differ from semantic version order (e.g.
+      // a re-published older tag). Prefer the newest verified version for
+      // each platform, with the standard installer ahead of an alternate.
+      const versionOf = tag => {
+        const m = String(tag || '').match(/(?:^|-)v(\d+)\.(\d+)\.(\d+)(?:-|$)/);
+        return m ? m.slice(1,4).map(Number) : [0,0,0];
+      };
+      const ranked = releases.filter(r => !r.draft && !r.prerelease).sort((a,b) => {
+        const av = versionOf(a.tag_name), bv = versionOf(b.tag_name);
+        for (let i = 0; i < 3; i++) if (av[i] !== bv[i]) return bv[i] - av[i];
+        return Number(/alternate/.test(a.tag_name)) - Number(/alternate/.test(b.tag_name));
+      });
       macAssets.forEach(([id, name]) => {
-        const asset = releases.filter(r => !r.draft && !r.prerelease).flatMap(r => r.assets || []).find(a => a.name === name && a.state === 'uploaded' && a.size > 0);
+        const asset = ranked.flatMap(r => r.assets || []).find(a => a.name === name && a.state === 'uploaded' && a.size > 0);
         const button = document.getElementById(id);
         if (asset && button && asset.browser_download_url.startsWith(releasesPage + '/download/')) {
           button.href = asset.browser_download_url;
@@ -199,6 +211,6 @@
         }
       });
       const status = document.getElementById('mac-release-status');
-      if (status) status.textContent = available === 2 ? 'Apple Silicon and Intel installers available.' : available ? 'One Mac installer is available; the other is still pending validation.' : 'No published Mac installer yet. Check the release page for build status.';
+      if (status && available === 2) status.textContent = 'Apple Silicon and Intel installers available.';
     }).catch(() => {});
 })();

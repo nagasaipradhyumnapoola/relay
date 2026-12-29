@@ -232,3 +232,57 @@ into empty native Edit controls now also verify the entire observed value.
 - Intel macOS 0.9.1 passed all five independent native AppKit tasks and packaged speech/model/menu tests. Apple Silicon candidate passed four of five; native AX foreground tracking is fixed, but its previous two-step task did not complete, so its release was withheld.
 - Windows 0.9.0 additional independent source dialogue check passed 3/3 (actual voice question, generated reply, contextual follow-up, interruption); warm follow-up 1.495 s on the hosted runner, first answer 6.926 s.
 - Windows 0.9.1 / Mac 0.9.2 candidate adds conservative navigation intent grounding, current native evidence for completion, stale-control recovery exercised by a real external change to the UI, generation-owned conversational audio independent of the document reader, speech-only conversational follow-ups and provider-to-private-local recovery. All new live recovery and packaged dialogue tests must pass before publishing each installer. No claim of broad Skydive parity.
+
+### Additional independent Windows validation
+
+On the 0.9.1 candidate, a separate source run added a real voice-off / voice-on
+test while the current browser article was being read. All eight eyes-free
+checks passed, including the real browser's independent click event. At the
+timed PCM sink, command decoding took 225.6 ms, first paragraph synthesis
+170.1 ms, largest paragraph handoff 0.1 ms, and stop-to-silence 0.1 ms.
+The live article test took 1.56 s to initial speech, 0.96 s from recognized
+voice command to click and 1.41 s to the new article speech; same-title
+revision cancellation took 177.7 ms. Disabling blind mode cleared the
+reader, enabling it restored current-document reading, and there were no
+stale starts or simultaneous Relay players. The check used generated voice,
+a native disposable Windows browser and an independent local event oracle.
+It did not use a blind participant or physical audio hardware.
+
+Source report: https://github.com/nagasaipradhyumnapoola/relay/actions/runs/52474270981
+
+### Published Windows 0.9.1
+
+The extracted, published installer independently passed 7/7 eyes-free checks,
+3/3 spoken dialogue checks, 4/4 generated planner checks and 5/5 attempted
+native tasks. Notepad was unavailable and explicitly skipped. The separate
+native editor fixture was observable and verified exact transferred text
+using independent file bytes. The real browser sort took 3.69 s, confirmed
+visual click 1.36 s, cross-process text transfer 2.30 s and stale-control
+recovery 4.55 s. Recovery independently replaced the original button,
+observed one stale/no-input receipt, then clicked the replacement and verified
+the requested order. The actual packaged eyes-free test measured 1.63 s to
+first body speech, 2.16 s to click, 1.65 s to new body speech, 531 ms revision
+invalidation, a 0.2 ms maximum paragraph handoff and zero stale starts or
+overlapping Relay players. Conversational first answer took 11.26 s and
+warm follow-up 1.40 s; the model-only two-step settings plan took 23.92 s.
+These measurements expose the remaining local inference latency and must
+not be interpreted as Skydive-equivalent real-time general intelligence.
+
+Release and attached reports:
+https://github.com/nagasaipradhyumnapoola/relay/releases/tag/v0.9.1
+
+### Published Intel Mac 0.9.2
+
+The packaged Intel Mac passed native speech/model/AX observation and the native
+menu/hotkey/toggle smoke test, six out of six independent AppKit desktop tasks,
+and three out of three dialogue checks. Native cross-process transfer took
+6.24 s, two-stage navigation 1.61 s, sort 1.56 s, visual click 4.51 s and forced
+stale-target recovery 3.15 s. The old article stopped in 260 ms after a content
+switch, and the new article started without stale speech or overlap. The
+general CPU model path remains substantially slower: the model-only generated
+two-step reasoning test took 122.63 s, with the first natural answer taking
+15.75 s and the warm contextual reply 2.71 s. These are hosted CPU observations,
+not physical Mac latency or frontier-agent equivalence.
+
+Release and attached reports:
+https://github.com/nagasaipradhyumnapoola/relay/releases/tag/mac-intel-v0.9.2
