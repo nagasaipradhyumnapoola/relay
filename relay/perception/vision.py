@@ -50,6 +50,45 @@ class VisualFrame:
         return mean <= 2.5 and changed <= .025 and context_mean<=5
 
 
+def _visible_client_bounds(hwnd):
+    """Only use screen pixels for an unobstructed current foreground client."""
+    import ctypes
+    from ctypes import wintypes
+    u=ctypes.windll.user32
+    u.GetForegroundWindow.restype=wintypes.HWND
+    u.WindowFromPoint.argtypes=[wintypes.POINT];u.WindowFromPoint.restype=wintypes.HWND
+    u.GetAncestor.argtypes=[wintypes.HWND,wintypes.UINT];u.GetAncestor.restype=wintypes.HWND
+    if int(u.GetForegroundWindow() or 0)!=hwnd:return None
+    rect=wintypes.RECT();origin=wintypes.POINT(0,0)
+    if not u.GetClientRect(hwnd,ctypes.byref(rect)) or not u.ClientToScreen(hwnd,ctypes.byref(origin)):return None
+    w,h=rect.right-rect.left,rect.bottom-rect.top
+    if w<60 or h<60:return None
+    l,t=origin.x,origin.y;r,b=l+w,t+h
+    # Refuse desktop edges and other visible windows in the sample grid. The
+    # eventual visual click independently verifies exact-point ownership.
+    vl,vt=u.GetSystemMetrics(76),u.GetSystemMetrics(77)
+    vr,vb=vl+u.GetSystemMetrics(78),vt+u.GetSystemMetrics(79)
+    if l<vl or t<vt or r>vr or b>vb:return None
+    for xf in (.06,.25,.5,.75,.94):
+        for yf in (.06,.25,.5,.75,.94):
+            hit=u.WindowFromPoint(wintypes.POINT(l+round((w-1)*xf),t+round((h-1)*yf)))
+            if not hit or int(u.GetAncestor(hit,2) or 0)!=hwnd:return None
+    return l,t,r,b
+
+
+def _visible_client_image(hwnd):
+    """Foreground compositor screenshot, cropped to client and rechecked."""
+    from PIL import Image
+    import mss
+    before=_visible_client_bounds(hwnd)
+    if not before:return None,None
+    l,t,r,b=before
+    with mss.MSS() as grabber:
+        pixels=grabber.grab({"left":l,"top":t,"width":r-l,"height":b-t})
+    if _visible_client_bounds(hwnd)!=before:return None,None
+    return before,Image.frombytes("RGB",pixels.size,pixels.bgra,"raw","BGRX")
+
+
 def capture_frame(snapshot):
     import sys
     if sys.platform=="darwin":
@@ -59,32 +98,34 @@ def capture_frame(snapshot):
         import ctypes
         from ctypes import wintypes
         from relay.system.windows import foreground
-        from relay.perception.ocr import _capture_window_printwindow
+        from relay.perception.ocr import _capture_window_printwindow,attach_thread_to_active_desktop
         from relay.agent.desktop import _protected, _unsafe_app
         from PIL import Image, ImageStat
-        if snapshot is None or snapshot.dialogs or _protected(snapshot.focus) or _unsafe_app(snapshot):
-            return None
-        window = foreground()
-        if (not window or (snapshot.foreground_hwnd and window.hwnd != snapshot.foreground_hwnd)
-                or window.title != snapshot.foreground_title or window.app != snapshot.foreground_app):
-            return None
-        rect = wintypes.RECT()
-        if not ctypes.windll.user32.GetWindowRect(window.hwnd, ctypes.byref(rect)):
-            return None
-        bounds=(rect.left,rect.top,rect.right,rect.bottom)
-        image = _capture_window_printwindow(window.hwnd)
-        latest = foreground()
-        if image is None or latest is None or (latest.hwnd, latest.app, latest.title) != (window.hwnd, window.app, window.title):
-            return None
-        if image.size != (bounds[2]-bounds[0],bounds[3]-bounds[1]):
-            return None
+        if snapshot is None or snapshot.dialogs or _protected(snapshot.focus) or _unsafe_app(snapshot):return None
+        attach_thread_to_active_desktop()
+        window=foreground()
+        if not window or (snapshot.foreground_hwnd and window.hwnd!=snapshot.foreground_hwnd) or window.title!=snapshot.foreground_title or window.app!=snapshot.foreground_app:return None
+        # Chromium and other GPU-composited apps can return blank/stale
+        # PrintWindow surfaces. Prefer actual visible client pixels, but only
+        # while the foreground client passes geometric ownership checks.
+        bounds=image=None
+        try:
+            bounds,image=_visible_client_image(window.hwnd)
+        except Exception:
+            pass
+        if image is None or max(ImageStat.Stat(image).stddev)<1:
+            rect=wintypes.RECT()
+            if not ctypes.windll.user32.GetWindowRect(window.hwnd,ctypes.byref(rect)):return None
+            bounds=(rect.left,rect.top,rect.right,rect.bottom)
+            image=_capture_window_printwindow(window.hwnd)
+        latest=foreground()
+        if image is None or latest is None or (latest.hwnd,latest.app,latest.title)!=(window.hwnd,window.app,window.title):return None
+        if image.size!=(bounds[2]-bounds[0],bounds[3]-bounds[1]):return None
         image=image.convert("RGB")
-        image.thumbnail((1280, 900), Image.Resampling.LANCZOS)
-        if max(ImageStat.Stat(image).stddev)<1:
-            return None
+        image.thumbnail((1280,900),Image.Resampling.LANCZOS)
+        if max(ImageStat.Stat(image).stddev)<1:return None
         return VisualFrame(window.hwnd,window.app,window.title,bounds,image,time.monotonic())
-    except Exception:
-        return None
+    except Exception:return None
 
 
 def capture_image(snapshot):

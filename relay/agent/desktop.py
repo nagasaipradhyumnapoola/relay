@@ -502,10 +502,21 @@ class DesktopAgent:
         if local and (self._force_visual or visual_goal or not frame.controls or
                       any(e.provenance == "ocr" for e in frame.controls.values())):
             from relay.perception.vision import capture_frame
-            self._visual_frame = (self._visual_provider or capture_frame)(frame.snapshot)
+            capture = self._visual_provider or capture_frame
+            self._visual_frame = capture(frame.snapshot)
+            # A compositor may briefly expose no pixels during a page transition.
+            # Retry observation, never input, and stay bound to the same scope.
+            if self._visual_frame is None and not self._visual_provider:
+                for _ in range(3):
+                    if self.s.cancel.wait(.20):raise InterruptedError
+                    self._visual_frame=capture(frame.snapshot)
+                    if self._visual_frame is not None:break
             # Explicit color/shape targets can be grounded in milliseconds.
             # Never infer a direct click from a complex or multi-stage goal.
             target=direct_target(self.task.goal)
+            if target and self._visual_frame is None:
+                self._trusted_question="I couldn't obtain a usable current-window image. Bring the target into view and resume; I won't guess a location."
+                return {"action":"ask","message":"No current pixels"}
             if target and self._visual_frame and not self.task.receipts:
                 action,grounding=locate(self._visual_frame,target,detailed=True)
                 if grounding=="ambiguous":
@@ -556,6 +567,8 @@ class DesktopAgent:
 
     def _after(self, before, action, outcome, expected=None):
         if outcome.state != ExecState.EXECUTED:
+            if getattr(outcome,"no_input",False) and not self.s.cancel.is_set():
+                return Receipt(action,"stale","Native guard prevented input. Inspect a new observation and choose another grounded action.")
             return Receipt(action, "failed", "The system did not execute the action.")
         # Poll rather than assume a fixed app render time.
         deadline = self.clock() + 2.5

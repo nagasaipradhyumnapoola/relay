@@ -84,7 +84,7 @@ def _wait_window(fragment,timeout=20):
     return None
 
 
-def _server(sentence,hits,revision,sort_events=None):
+def _server(sentence,hits,revision,sort_events=None,visual_ready=None):
     source=("<!doctype html><title>Relay benchmark source</title><main><h1>Source</h1>"
             f"<p>{sentence}</p></main>")
     # Randomize the real target location so the oracle cannot be passed by
@@ -99,7 +99,8 @@ ctx.fillStyle='#087e83';ctx.beginPath();ctx.arc(TARGET_X,TARGET_Y,49,0,Math.PI*2
 ctx.fillStyle='#d78926';ctx.fillRect(OTHER_X-50,TARGET_Y-50,100,100);
 c.onclick=(e)=>{const b=c.getBoundingClientRect(),x=(e.clientX-b.left)*660/b.width,y=(e.clientY-b.top)*360/b.height;
 const hit=(x-TARGET_X)**2+(y-TARGET_Y)**2<=49**2?'correct':'wrong';
-fetch('/hit',{method:'POST',body:hit});document.querySelector('h1').textContent='Click received';};</script>""".replace("TARGET_X",str(x)).replace("TARGET_Y",str(y)).replace("OTHER_X",str(other))
+fetch('/hit',{method:'POST',body:hit});document.querySelector('h1').textContent='Click received';};
+requestAnimationFrame(()=>requestAnimationFrame(()=>fetch('/ready',{method:'POST',body:'visual'})));</script>""".replace("TARGET_X",str(x)).replace("TARGET_Y",str(y)).replace("OTHER_X",str(other))
     sort_page="""<!doctype html><title>Relay benchmark records</title>
 <main><h1>Records</h1><button id="sort">Sort records</button><button>Filter</button>
 <button>Help</button><button>Refresh</button><button>Appearance</button><button>About</button>
@@ -126,10 +127,12 @@ updated=true;document.getElementById('content').innerHTML='<h1>Current reading</
             data={"/source":source,"/visual":visual,"/attention":attention,"/sort":sort_page}[self.path].encode()
             self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8");self.end_headers();self.wfile.write(data)
         def do_POST(self):
-            if self.path not in ("/hit","/sort-event") or int(self.headers.get("Content-Length",0))>20:
+            if self.path not in ("/hit","/sort-event","/ready") or int(self.headers.get("Content-Length",0))>20:
                 self.send_error(400);return
             hit=self.rfile.read(int(self.headers.get("Content-Length",0))).decode("ascii","ignore")
-            if self.path=="/hit" and hit in ("correct","wrong"):
+            if self.path=="/ready" and hit=="visual" and visual_ready is not None:
+                visual_ready.set()
+            elif self.path=="/hit" and hit in ("correct","wrong"):
                 hits.append(hit)
             elif self.path=="/sort-event" and sort_events is not None and hit in ("menu","newest","oldest"):
                 sort_events.append(hit)
@@ -169,7 +172,7 @@ def run(report_path):
         suffix=uuid.uuid4().hex[:5]
         expected=f"The amber lantern rests beside the cedar shelf, marker {suffix}."
         target=work/"relay-bench-destination.txt";target.write_text("",encoding="utf-8")
-        hits=[];sort_events=[];revision=threading.Event();server=_server(expected,hits,revision,sort_events)
+        hits=[];sort_events=[];revision=threading.Event();visual_ready=threading.Event();server=_server(expected,hits,revision,sort_events,visual_ready)
         url=f"http://127.0.0.1:{server.server_port}"
         try:
             session=Session(speak=lambda _t:None,db_path=":memory:",apps=AppCatalog(entries=[AppEntry("Notepad","notepad.exe")]))
@@ -214,6 +217,12 @@ def run(report_path):
                 source=_wait_window(title)
                 if not source:
                     report["tasks"].append({"name":route,"status":"skipped","reason":"Fixture window not observable"});continue
+                if route=="visual" and not visual_ready.wait(10):
+                    report["tasks"].append({"name":route,"status":"failed","reason":"Independent visual fixture never reported rendered canvas"});continue
+                if route=="visual":
+                    # The browser reports its painted canvas; allow compositor
+                    # submission to settle, without giving the agent any target coordinates.
+                    time.sleep(.35)
                 begin=time.monotonic();assists=0;error=None
                 try:
                     session.desktop_agent.start(goal)
