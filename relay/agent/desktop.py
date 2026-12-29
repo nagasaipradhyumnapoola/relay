@@ -662,16 +662,32 @@ class DesktopAgent:
             from relay.system.platform import document_text
             exact_intent=parse_transfer(self.task.goal,self._editor_aliases) if a["slot"]=="exact_text" else None
             limit=6000 if exact_intent else MAX_CAPTURE+1
-            result,ok=self.s.worker.run(lambda:document_text(limit),timeout=5)
-            value=result[1] if ok and result else ""
+            def read_exact():
+                result,ok=self.s.worker.run(lambda:document_text(limit),timeout=5)
+                return result[1] if ok and result else ""
+            value=read_exact()
             if exact_intent:
+                from relay.reading.attention import identity, changed
+                attention=identity(fresh)
                 original=extract_match(value,exact_intent)
+                # Providers may expose a document before its TextPattern is
+                # ready. Re-observe for a bounded time, never click, type, or
+                # switch away to obtain missing text.
+                for _ in range(3):
+                    if original:break
+                    if self.s.cancel.wait(.22):
+                        return Receipt("capture","cancelled","Capture cancelled before any text was retained.")
+                    newer=self._observe()
+                    if (not newer or _scope(newer)!=_scope(fresh) or changed(attention,identity(newer))
+                            or newer.dialogs or _protected(newer.focus) or _unsafe_app(newer)):
+                        return Receipt("capture","stale","Source window or document changed. Nothing captured.")
+                    fresh=newer
+                    original=extract_match(read_exact(),exact_intent)
                 if not original:
                     return Receipt("capture","waiting","The requested content is absent or ambiguous in the readable document.")
-                # Check again using the same independent source. Longer documents
-                # can change beyond the UIA preview even with an unchanged title.
-                second,ok2=self.s.worker.run(lambda:document_text(limit),timeout=5)
-                if not ok2 or not second or extract_match(second[1],exact_intent)!=original:
+                # Independently read again; never retain a partial, changed, or
+                # ambiguous result even if a matching prefix was visible once.
+                if extract_match(read_exact(),exact_intent)!=original:
                     return Receipt("capture","stale","The requested document content changed during capture.")
                 value=original
         else:

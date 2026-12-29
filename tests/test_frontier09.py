@@ -316,3 +316,24 @@ def test_stale_navigation_and_sort_can_recover_without_repeating_a_mutation():
     f=Frame.build(snap(1,button("Sort by")),goal)
     assert action_for(goal,f,[Receipt("click","stale","no input",subject="Sort records")])["action"]=="click"
     assert action_for(goal,f,[Receipt("click","observed","input sent",subject="Sort records")]) is None
+
+def test_capture_waits_for_late_same_window_document():
+    goal="Copy the exact sentence beginning The from the current page into the open Notepad."
+    sentence="The blue lantern is beside the window."
+    doc=UIElement(1,"Article","Document",(1,1,500,200),stable_id="doc")
+    a,s,*_=fixture([snap(2,doc),snap(3,doc),snap(4,doc)])
+    a.task=Task(goal);s.uses_local_ai=lambda:True
+    s.worker.run=Mock(side_effect=[(("Demo",""),True),(("Demo",sentence),True),(("Demo",sentence),True)])
+    result=a._capture({"target":"document","slot":"exact_text"},Frame.build(snap(1,doc),goal))
+    assert result.state=="verified"
+    assert a.task.workspace.captures["exact_text"].text==sentence
+
+def test_capture_never_retries_into_a_different_window():
+    goal="Copy the exact sentence beginning The from the current page into the open Notepad."
+    doc=UIElement(1,"Article","Document",(1,1,500,200),stable_id="doc")
+    a,s,*_=fixture([snap(2,doc),snap(3,doc,title="Other page")])
+    a.task=Task(goal);s.uses_local_ai=lambda:True
+    s.worker.run=Mock(return_value=(("Demo",""),True))
+    result=a._capture({"target":"document","slot":"exact_text"},Frame.build(snap(1,doc),goal))
+    assert result.state=="stale" and not a.task.workspace.captures
+    s.worker.run.assert_called_once()
