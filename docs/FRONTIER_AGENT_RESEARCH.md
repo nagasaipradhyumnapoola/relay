@@ -286,3 +286,8 @@ not physical Mac latency or frontier-agent equivalence.
 
 Release and attached reports:
 https://github.com/nagasaipradhyumnapoola/relay/releases/tag/mac-intel-v0.9.2
+
+
+### Supplemental Mac voice-toggle regression
+
+The isolated Intel source run passed 18 native adapter regressions and all seven live cases. Its real speech recognizer heard “Blind mode off”, “Blind mode on” and “Read the page”; the reader cleared, current content resumed, and zero stale chunks or overlapping output were observed. Current document cancellation measured 88 ms in this supplementary timed-sink run. The release package itself passed the separate native menu toggle and six live cases. Source evidence: https://github.com/nagasaipradhyumnapoola/relay/actions/runs/52475687743 .
