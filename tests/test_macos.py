@@ -82,3 +82,47 @@ def test_dialog_and_duplicate_targets_are_never_guessed(monkeypatch):
     w=native.MacWorker();e=element();w.pairs=[(e,object()),(e,object())]
     monkeypatch.setattr(w,"observe_fresh",lambda:snap(e))
     assert w.target(e,101) is None
+
+def test_same_titled_tab_change_is_not_same_attention():
+    a=(1,"com.apple.Safari","Same title",("Article A",))
+    b=(1,"com.apple.Safari","Same title",("Article B",))
+    assert not native.same_attention(a,b)
+    assert not native.same_attention(a,(2,*a[1:]))
+    assert native.same_attention(a,a)
+
+def test_known_no_input_failure_can_replan(monkeypatch):
+    e=element();worker=NS(target=lambda *_:None)
+    cancel=threading.Event();ex=MacExecutor(worker,PermissionEngine(),cancel,EmergencyStop())
+    outcome=ex.agent_invoke(e,cancel,expected_hwnd=101)
+    assert not outcome.ok and outcome.no_input
+    agent=DesktopAgent(NS(cancel=cancel))
+    assert agent._after(snap(e),"click",outcome).state=="stale"
+
+def test_uncertain_native_mutation_not_marked_safe_to_repeat(monkeypatch):
+    e=element();worker=NS(target=lambda *_:(e,object()))
+    monkeypatch.setattr(native,"foreground",lambda:NS(hwnd=101,title="Article"))
+    monkeypatch.setattr(native,"ax_actions",lambda _:("AXPress",))
+    monkeypatch.setattr(native,"ax_act",lambda *_:False)
+    cancel=threading.Event();ex=MacExecutor(worker,PermissionEngine(),cancel,EmergencyStop())
+    outcome=ex.agent_invoke(e,cancel,expected_hwnd=101)
+    assert not outcome.ok and not outcome.no_input
+
+def test_streamed_conversation_cancellation_and_history():
+    from collections import deque
+    s=object.__new__(MacSession)
+    s.stop_speaking=Mock();s._dialogue=deque(maxlen=8);s.speech=Mock();s.say=Mock()
+    messages=[]
+    class R:
+        def stream(self,req,**kw):
+            messages.append(req)
+            yield "Yes, that works. "
+            yield "You can continue."
+    s.assistant=NS(router=R())
+    s._talk("Is this ready?")
+    assert s.speech.say.call_count==2
+    assert len(s._dialogue)==2
+    s._talk("What did you just say?")
+    assert any(m["content"]=="Yes, that works. You can continue." for m in messages[-1])
+    validity=s.speech.say.call_args.kwargs["valid"]
+    s._answer_cancel.set()
+    assert not validity()

@@ -145,8 +145,11 @@ def main(argv=None):
     from relay.diagnostics import setup_logging
     setup_logging("INFO")
     settings=Settings();session=MacSession(settings=settings);session.external_route=settings.route()
+    from relay.audio.earcons import earcon
     dispatch=Dispatcher(session);voice=VoiceLoop(dispatch.submit,stt=WhisperSTT(),speech=session.speech,bus=session.bus,
+          play_earcon=lambda name:session.speech.play(*earcon(name)),
           say=lambda t:session.say(t),interrupt=session.stop_speaking,open_mic=lambda:session.dictation)
+    session.voice=voice
     voice.headphones=bool(settings.get("headphones",False))
     title="Relay"
     class Menu(rumps.App):
@@ -204,6 +207,7 @@ def main(argv=None):
     @rumps.timer(0.5)
     def sync_menu(timer):
         app.blind.state=int(session.accessibility_mode)
+        app.headphones.state=int(voice.headphones)
     @rumps.timer(1)
     def boot(timer):
         timer.stop()
@@ -211,6 +215,7 @@ def main(argv=None):
             settings.set("first_run",True);_permission_prompt(session,start_mic)
         else:start_mic()
         session.warm()
+        threading.Thread(target=lambda:voice.stt._ensure(),daemon=True,name="mac-stt-warm").start()
     app.run()
     if monitor:NSEvent.removeMonitor_(monitor)
     return 0

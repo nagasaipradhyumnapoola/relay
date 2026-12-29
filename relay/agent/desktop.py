@@ -556,6 +556,8 @@ class DesktopAgent:
 
     def _after(self, before, action, outcome, expected=None):
         if outcome.state != ExecState.EXECUTED:
+            if getattr(outcome,"no_input",False) and not self.s.cancel.is_set():
+                return Receipt(action,"stale","Native guard prevented input. Inspect a new observation and choose another grounded action.")
             return Receipt(action, "failed", "The system did not execute the action.")
         # Poll rather than assume a fixed app render time.
         deadline = self.clock() + 2.5
