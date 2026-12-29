@@ -82,3 +82,109 @@ def test_dialog_and_duplicate_targets_are_never_guessed(monkeypatch):
     w=native.MacWorker();e=element();w.pairs=[(e,object()),(e,object())]
     monkeypatch.setattr(w,"observe_fresh",lambda:snap(e))
     assert w.target(e,101) is None
+
+def test_same_titled_tab_change_is_not_same_attention():
+    a=(1,"com.apple.Safari","Same title",("Article A",))
+    b=(1,"com.apple.Safari","Same title",("Article B",))
+    assert not native.same_attention(a,b)
+    assert not native.same_attention(a,(2,*a[1:]))
+    assert native.same_attention(a,a)
+
+def test_known_no_input_failure_can_replan(monkeypatch):
+    e=element();worker=NS(target=lambda *_:None)
+    cancel=threading.Event();ex=MacExecutor(worker,PermissionEngine(),cancel,EmergencyStop())
+    outcome=ex.agent_invoke(e,cancel,expected_hwnd=101)
+    assert not outcome.ok and outcome.no_input
+    agent=DesktopAgent(NS(cancel=cancel))
+    assert agent._after(snap(e),"click",outcome).state=="stale"
+
+def test_uncertain_native_mutation_not_marked_safe_to_repeat(monkeypatch):
+    e=element();worker=NS(target=lambda *_:(e,object()))
+    monkeypatch.setattr(native,"foreground",lambda:NS(hwnd=101,title="Article"))
+    monkeypatch.setattr(native,"ax_actions",lambda _:("AXPress",))
+    monkeypatch.setattr(native,"ax_act",lambda *_:False)
+    cancel=threading.Event();ex=MacExecutor(worker,PermissionEngine(),cancel,EmergencyStop())
+    outcome=ex.agent_invoke(e,cancel,expected_hwnd=101)
+    assert not outcome.ok and not outcome.no_input
+
+def test_streamed_conversation_cancellation_and_history():
+    from collections import deque
+    s=object.__new__(MacSession)
+    s.stop_speaking=Mock();s._dialogue=deque(maxlen=8);s.speech=Mock();s.say=Mock()
+    messages=[]
+    class R:
+        def stream(self,req,**kw):
+            messages.append(req)
+            yield "Yes, that works. "
+            yield "You can continue."
+    s.assistant=NS(router=R())
+    s._talk("Is this ready?")
+    assert s.speech.say.call_count==2
+    assert len(s._dialogue)==2
+    s._talk("What did you just say?")
+    assert any(m["content"]=="Yes, that works. You can continue." for m in messages[-1])
+    validity=s.speech.say.call_args.kwargs["valid"]
+    s._answer_cancel.set()
+    assert not validity()
+
+def test_optional_provider_failure_recovers_locally_before_any_output(monkeypatch):
+    from relay.macos import session as mac
+    external=object();local=object()
+    class Router:
+        def __init__(self,routes,**kwargs):self.route=routes[0]
+        def stream(self,messages,**kwargs):
+            if self.route is external:raise RuntimeError("offline")
+            yield "Recovered with local AI."
+    monkeypatch.setattr(mac,"Router",Router)
+    router=mac.LazyRouter(NS(start=lambda **_:local),NS(external_route=external))
+    assert list(router.stream([{"role":"user","content":"hello"}]))==["Recovered with local AI."]
+
+def test_optional_provider_partial_answer_not_spliced(monkeypatch):
+    import pytest
+    from relay.macos import session as mac
+    external=object();runtime=Mock()
+    class Router:
+        def __init__(self,routes,**kwargs):pass
+        def stream(self,messages,**kwargs):
+            yield "Partial answer"
+            raise RuntimeError("network lost")
+    monkeypatch.setattr(mac,"Router",Router)
+    router=mac.LazyRouter(runtime,NS(external_route=external))
+    stream=router.stream([])
+    assert next(stream)=="Partial answer"
+    with pytest.raises(RuntimeError):next(stream)
+    runtime.start.assert_not_called()
+
+def test_optional_provider_never_receives_visual_pixels():
+    from PIL import Image
+    from relay.perception.vision import VisualFrame
+    local=Mock();remote=Mock()
+    local.stream.return_value=iter(['{"action":"report","text":"A blue panel."}'])
+    s=NS(assistant=NS(router=remote),cancel=threading.Event(),uses_local_ai=lambda:False,
+         local_perception_available=lambda:True,private_router=lambda:local)
+    img=VisualFrame(101,"com.example.reader","Article",(0,0,200,200),Image.new("RGB",(200,200),"blue"),0)
+    agent=DesktopAgent(s,visual_provider=lambda _:img)
+    goal="Describe the image on screen visually"
+    agent.task=Task(goal)
+    assert agent._decide(Frame.build(snap(element()),goal),None)["action"]=="report"
+    remote.stream.assert_not_called()
+    assert isinstance(local.stream.call_args.args[0][-1]["content"],list)
+
+def test_metal_failure_automatically_recovers_cpu(monkeypatch,tmp_path):
+    import sys,platform
+    from relay.llm import local
+    runtime=local.LocalRuntime(tmp_path)
+    monkeypatch.setattr(runtime,"available",lambda:True)
+    monkeypatch.setattr(sys,"platform","darwin")
+    monkeypatch.setattr(platform,"machine",lambda:"arm64")
+    monkeypatch.delenv("RELAY_LOCAL_CPU_ONLY",raising=False)
+    gpu=Mock();gpu.poll.return_value=1
+    cpu=Mock();cpu.poll.return_value=None
+    popen=Mock(side_effect=[gpu,cpu]);monkeypatch.setattr(local.subprocess,"Popen",popen)
+    monkeypatch.setattr(runtime,"_healthy",lambda *_:True)
+    route=runtime.start()
+    assert route and popen.call_count==2
+    first=popen.call_args_list[0].args[0];second=popen.call_args_list[1].args[0]
+    assert first[first.index("--n-gpu-layers")+1]=="99"
+    assert second[second.index("--n-gpu-layers")+1]=="0"
+    runtime.close()

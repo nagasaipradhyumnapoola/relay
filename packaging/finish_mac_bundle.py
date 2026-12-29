@@ -3,7 +3,7 @@ import plistlib
 import shutil
 import subprocess
 from pathlib import Path
-from relay import __version__
+from relay.macos import __version__
 app=Path("dist/Relay.app")
 contents=app/"Contents"
 dest=contents/"Resources"/"models"

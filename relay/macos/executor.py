@@ -27,14 +27,21 @@ class MacExecutor:
             return ActionOutcome(aid,ExecState.CANCELLED,"Action not permitted or stopped")
         try:
             ok,detail=fn()
-            return ActionOutcome(aid,ExecState.EXECUTED if ok else ExecState.FAILED,detail)
+            result=ActionOutcome(aid,ExecState.EXECUTED if ok else ExecState.FAILED,detail)
+            # The planner may re-observe only when no input is known to have
+            # been sent. Partial insertion or failed AX mutation is uncertain.
+            result.no_input=not ok and detail in ("Target changed","Editor changed","Editor is not focused",
+                "Editor changed before input","Not an editable control","No native press action",
+                "No current toggle state","Unsupported shortcut","Window changed","Visual target changed")
+            return result
         except Exception:
             return ActionOutcome(aid,ExecState.FAILED,"Native action could not be verified")
     def _target(self,el,hwnd,cancel):
         if cancel.is_set() or self.cancel.is_set():return None
         target=self.worker.target(el,hwnd)
+        if not target:return None
         current=n.foreground()
-        if not target or not current or current.hwnd!=hwnd or current.title!=el.window_title or self.cancel.is_set():return None
+        if not current or current.hwnd!=hwnd or current.title!=el.window_title or self.cancel.is_set():return None
         return target
     def agent_invoke(self,el,cancel,focus_only=False,expected_hwnd=0):
         def do():
@@ -42,8 +49,15 @@ class MacExecutor:
             if not pair:return False,"Target changed"
             fresh,ref=pair
             if focus_only:return n.ax_set(ref,"AXFocused",True),"Native AX focus"
-            if "AXPress" not in n.ax_actions(ref):return False,"No native press action"
-            return n.ax_act(ref,"AXPress"),"Native AX press"
+            actions=n.ax_actions(ref)
+            if "AXPress" in actions:return n.ax_act(ref,"AXPress"),"Native AX press"
+            if fresh.role in ("ListItem","TabItem","TreeItem"):
+                # Native row selection is safe only for an identified current row.
+                try:
+                    err,settable=n.q().AXUIElementIsAttributeSettable(ref,"AXSelected",None)
+                    if err==0 and settable:return n.ax_set(ref,"AXSelected",True),"Native AX selection"
+                except Exception:pass
+            return False,"No native press action"
         return self._run(Action("focus" if focus_only else "invoke",target_app=el.app,target_label=el.name,target_role=el.role),do)
     def agent_set_toggle(self,el,cancel,desired,expected_hwnd=0):
         def do():

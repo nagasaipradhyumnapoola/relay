@@ -191,7 +191,7 @@
     .then(releases => {
       let available = 0;
       macAssets.forEach(([id, name]) => {
-        const asset = releases.filter(r => !r.draft).flatMap(r => r.assets || []).find(a => a.name === name && a.state === 'uploaded' && a.size > 0);
+        const asset = releases.filter(r => !r.draft && !r.prerelease).flatMap(r => r.assets || []).find(a => a.name === name && a.state === 'uploaded' && a.size > 0);
         const button = document.getElementById(id);
         if (asset && button && asset.browser_download_url.startsWith(releasesPage + '/download/')) {
           button.href = asset.browser_download_url;

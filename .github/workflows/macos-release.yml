@@ -69,6 +69,31 @@ jobs:
         run: |
           mkdir -p release
           dist/Relay.app/Contents/MacOS/Relay --mac-selftest "release/mac-${{ matrix.arch }}-validation.json"
+      - name: Verify packaged native menu-bar launch and blind-mode toggle
+        timeout-minutes: 3
+        env:
+          RELAY_BENCHMARK_DISPOSABLE: '1'
+          RELAY_OFFLINE: '1'
+          RELAY_DATA_DIR: ${{ runner.temp }}/relay-menu-smoke
+          HF_HUB_OFFLINE: '1'
+        run: |
+          dist/Relay.app/Contents/MacOS/Relay --mac-menu-smoke "release/mac-${{ matrix.arch }}-menu-validation.json"
+          python -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r); assert r["passed"]' "release/mac-${{ matrix.arch }}-menu-validation.json"
+      - name: Independently score actual packaged native desktop workflows
+        timeout-minutes: 12
+        env:
+          RELAY_BENCHMARK_DISPOSABLE: '1'
+          RELAY_LOCAL_CPU_ONLY: '1'
+          RELAY_OFFLINE: '1'
+          RELAY_DATA_DIR: ${{ runner.temp }}/relay-live-mac
+          HF_HUB_OFFLINE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          python packaging/build_mac_benchmark.py
+          dist/Relay.app/Contents/MacOS/Relay --mac-live-benchmark "release/mac-${{ matrix.arch }}-live-validation.json"
+          python -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["passed"] == 5 and r["attempted"] == 5' "release/mac-${{ matrix.arch }}-live-validation.json"
       - name: Make DMG
         env:
           ASSET: ${{ matrix.asset }}
@@ -87,14 +112,14 @@ jobs:
           PREFIX: ${{ matrix.tag-prefix }}
           ARCH: ${{ matrix.arch }}
         run: |
-          VERSION="$(python -c 'from relay import __version__; print(__version__)')"
+          VERSION="$(python -c 'from relay.macos import __version__; print(__version__)')"
           TAG="$PREFIX$VERSION"
           if gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx false; then
             echo "Published release already exists; not overwriting a verified release."
             exit 0
           fi
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "Relay $VERSION for Mac ($ARCH)" --notes "Native Mac accessibility adapter, shared adaptive planner, offline voice and model. Ad-hoc signed, not Apple-notarized. Drag Relay to Applications; permit Accessibility, Microphone and Screen Recording in System Settings. See the attached packaged validation report. This is not an independent human-use or Skydive parity certification."
-          gh release upload "$TAG" "release/$ASSET" "release/$ASSET.sha256" "release/mac-$ARCH-validation.json" --clobber
+          gh release upload "$TAG" "release/$ASSET" "release/$ASSET.sha256" "release/mac-$ARCH-validation.json" "release/mac-$ARCH-menu-validation.json" "release/mac-$ARCH-live-validation.json" --clobber
           gh release edit "$TAG" --draft=false --latest=false
       - name: Upload test report even on failure
         if: always()

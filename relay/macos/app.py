@@ -16,16 +16,19 @@ from relay.llm.client import Route
 
 class Settings:
     def __init__(self):
-        self.path=user_data_dir()/"mac-settings.json";self.data={}
+        self.path=user_data_dir()/"mac-settings.json";self.data={};self.lock=threading.RLock()
         try:self.data=json.loads(self.path.read_text())
         except Exception:pass
-    def get(self,key,default=None):return self.data.get(key,default)
+    def get(self,key,default=None):
+        with self.lock:return self.data.get(key,default)
     def set(self,key,val):
-        self.data[key]=val
-        temp=self.path.with_suffix(".tmp");temp.write_text(json.dumps(self.data),encoding="utf-8")
-        temp.replace(self.path)
+        with self.lock:
+            self.data[key]=val
+            temp=self.path.with_suffix(".tmp");temp.write_text(json.dumps(self.data),encoding="utf-8")
+            temp.chmod(0o600);temp.replace(self.path)
     def route(self):
-        if not self.get("external_consent"):return None
+        from relay.envfile import offline_forced
+        if offline_forced() or not self.get("external_consent"):return None
         try:
             import keyring
             key=keyring.get_password("Relay macOS optional AI","provider")
@@ -53,7 +56,7 @@ def _settings(s):
     panel.setAccessoryView_(view);panel.addButtonWithTitle_("Save");panel.addButtonWithTitle_("Use built-in AI");panel.addButtonWithTitle_("Cancel")
     result=panel.runModal()
     if result==1001:
-        s.settings.set("external_consent",False);s.external_route=None;s.say("Built-in private AI selected.");return
+        s.stop_speaking();s._dialogue.clear();s.settings.set("external_consent",False);s.external_route=None;s.say("Built-in private AI selected.");return
     if result!=NSModalResponseOK and result!=1000:return
     url=str(fields["API endpoint"].stringValue()).strip().rstrip("/")
     model=str(fields["Model"].stringValue()).strip();key=str(fields["API key"].stringValue()).strip()
@@ -65,7 +68,7 @@ def _settings(s):
         if key:keyring.set_password("Relay macOS optional AI","provider",key)
         if not keyring.get_password("Relay macOS optional AI","provider"):raise ValueError("missing key")
         s.settings.set("endpoint",url);s.settings.set("model",model);s.settings.set("external_consent",True)
-        s.external_route=s.settings.route()
+        s.stop_speaking();s._dialogue.clear();s.external_route=s.settings.route()
         s.say("Optional provider saved securely in Keychain.")
     except Exception:s.say("The provider key could not be stored securely. Built-in AI remains available.")
 
@@ -119,6 +122,19 @@ def selftest(path):
             a2=agent._decide(stage2,stage1);chosen2=stage2.controls.get(a2.get("target"))
             second=a2.get("action")=="click" and chosen2 and chosen2.name=="Keyboard accessibility"
             report["tests"]["actual_model_plan"]={"passed":bool(first and second),"first":bool(first),"second":bool(second),"seconds":round(time.monotonic()-t,3),"scope":"Generated states; not live desktop actions"}
+            # Actual model -> natural reply -> native TTS -> local STT smoke
+            # test. This is a genuine generated spoken answer, not canned audio.
+            t=time.monotonic();answer="";first_token=None
+            for token in router.stream([{"role":"system","content":"Answer in one short natural spoken sentence."},{"role":"user","content":"What is three plus four?"}],max_tokens=40,temperature=0.0):
+                if first_token is None:first_token=time.monotonic()-t
+                answer+=token
+            audio,sr=MacTTS().synth_to_array(answer)
+            if sr!=16000:
+                audio=np.interp(np.linspace(0,len(audio),int(len(audio)*16000/sr),endpoint=False),np.arange(len(audio)),audio).astype(np.float32)
+            heard=WhisperSTT().transcribe_command(audio)
+            import re
+            report["tests"]["actual_spoken_answer"]={"passed":bool(re.search(r"\b(?:seven|7)\b",answer,re.I) and re.search(r"\b(?:seven|7)\b",heard,re.I)),
+                "model_reply":answer[:200],"decoded_audio":heard,"first_token_seconds":round(first_token or 0,3),"total_seconds":round(time.monotonic()-t,3)}
         else:report["tests"]["actual_model_plan"]={"passed":False,"reason":"Bundled runtime unavailable"}
         ax,screen=native.permissions()
         snap=native.MacWorker().observe_fresh() if ax else None
@@ -126,7 +142,7 @@ def selftest(path):
     except Exception as e:report["error"]=type(e).__name__
     finally:
         runtime.close()
-        report["passed"]=all(report["tests"].get(k,{}).get("passed") for k in ("offline_speech","actual_model_plan")) and "error" not in report
+        report["passed"]=all(report["tests"].get(k,{}).get("passed") for k in ("offline_speech","actual_model_plan","actual_spoken_answer")) and "error" not in report
         Path(path).write_text(json.dumps(report,indent=2),encoding="utf-8")
         print(json.dumps(report),flush=True)
     return 0 if report["passed"] else 1
@@ -134,19 +150,33 @@ def selftest(path):
 def main(argv=None):
     if sys.platform!="darwin":return 2
     parser=argparse.ArgumentParser()
-    parser.add_argument("--mac-selftest");parser.add_argument("--version",action="store_true")
+    parser.add_argument("--mac-selftest");parser.add_argument("--mac-menu-smoke");parser.add_argument("--mac-live-benchmark");parser.add_argument("--version",action="store_true")
     args=parser.parse_args(argv)
     if args.version:
-        from relay import __version__
+        from relay.macos import __version__
         print(__version__);return 0
     if args.mac_selftest:return selftest(args.mac_selftest)
+    if args.mac_live_benchmark:
+        from relay.macos.live_benchmark import run
+        return run(args.mac_live_benchmark)
     import rumps
     from AppKit import NSEvent,NSEventMaskKeyDown,NSEventMaskKeyUp,NSEventModifierFlagControl,NSEventModifierFlagShift
     from relay.diagnostics import setup_logging
     setup_logging("INFO")
-    settings=Settings();session=MacSession(settings=settings);session.external_route=settings.route()
+    settings=Settings()
+    # Launch the real menu-bar event loop on the disposable QA runner, never the
+    # user's screen. Skip voice hardware/permission modal only in this opt-in test.
+    if args.mac_menu_smoke:
+        if os.environ.get("RELAY_BENCHMARK_DISPOSABLE")!="1":return 2
+        from relay.audio.speech import SpeechQueue
+        session=MacSession(settings=settings,speech=SpeechQueue(MacTTS(),player=lambda *_:None))
+    else:session=MacSession(settings=settings)
+    session.external_route=settings.route()
+    from relay.audio.earcons import earcon
     dispatch=Dispatcher(session);voice=VoiceLoop(dispatch.submit,stt=WhisperSTT(),speech=session.speech,bus=session.bus,
+          play_earcon=lambda name:session.speech.play(*earcon(name)),
           say=lambda t:session.say(t),interrupt=session.stop_speaking,open_mic=lambda:session.dictation)
+    session.voice=voice
     voice.headphones=bool(settings.get("headphones",False))
     title="Relay"
     class Menu(rumps.App):
@@ -204,15 +234,34 @@ def main(argv=None):
     @rumps.timer(0.5)
     def sync_menu(timer):
         app.blind.state=int(session.accessibility_mode)
+        app.headphones.state=int(voice.headphones)
+        if getattr(session,"_quit_requested",False):app.quit(None)
     @rumps.timer(1)
     def boot(timer):
         timer.stop()
+        if args.mac_menu_smoke:
+            try:
+                old=session.accessibility_mode
+                session.set_blind(not old)
+                changed=session.accessibility_mode!=old
+                session.set_blind(old)
+                report={"menu_started":True,"blind_toggle":changed,"hotkey_monitor":monitor is not None,
+                    "settings_present":any("Settings" in str(k) for k in app.menu.keys()),
+                    "limitations":"Actual native event loop; no physical microphone/speaker."}
+                report["passed"]=changed and report["settings_present"] and report["hotkey_monitor"]
+                Path(args.mac_menu_smoke).write_text(json.dumps(report,indent=2))
+            finally:app.quit(None)
+            return
         if not settings.get("first_run"):
             settings.set("first_run",True);_permission_prompt(session,start_mic)
         else:start_mic()
         session.warm()
+        threading.Thread(target=lambda:voice.stt._ensure(),daemon=True,name="mac-stt-warm").start()
     app.run()
     if monitor:NSEvent.removeMonitor_(monitor)
+    if args.mac_menu_smoke:
+        try:return 0 if json.loads(Path(args.mac_menu_smoke).read_text())["passed"] else 1
+        except Exception:return 1
     return 0
 
 if __name__=="__main__":raise SystemExit(main())

@@ -124,6 +124,11 @@ def _frontref():
     if int(f.processIdentifier())==os.getpid():return None,None,None
     root=_app(int(f.processIdentifier()))
     ref=ax_get(root,"AXFocusedWindow") or ax_get(root,"AXMainWindow")
+    if ref is None:
+        # A few native apps expose their only current window but omit the
+        # focused/main attributes until keyboard focus reaches a control.
+        refs=[x for x in (ax_get(root,"AXWindows",()) or ()) if not ax_get(x,"AXMinimized",False)]
+        if len(refs)==1:ref=refs[0]
     if ref is None:return None,root,None
     return _match_window(f,ref,_cg()),root,ref
 
@@ -229,10 +234,18 @@ def _walk(window,root,ref,limit=360,seconds=2.2):
         if len(path)>24:continue
         role=str(ax_get(obj,"AXRole",""))
         if role in ("AXSheet","AXDialog"):
-            dialogs.append(Dialog(str(ax_get(obj,"AXTitle","Dialog"))))
+            children=list(ax_get(obj,"AXChildren",()) or ());buttons=[]
+            for child in children[:50]:
+                if ax_get(child,"AXRole","")=="AXButton":
+                    label=_label(child,"Button")
+                    if label:buttons.append(label)
+            dialogs.append(Dialog(str(ax_get(obj,"AXTitle","Dialog") or "Dialog"),tuple(buttons)))
         if role not in ("AXWindow","AXGroup","AXScrollArea","AXToolbar","AXLayoutArea","AXSplitGroup","AXUnknown","AXMenuBar"):
             e=_element(obj,window,path,n,role)
             if e and (e.name or e.value or e.role in EDITABLE):
+                if role=="AXHeading":
+                    from dataclasses import replace
+                    e=replace(e,states={**e.states,"heading":True})
                 result.append((e,obj))
                 try:
                     if target is not None and bool(q().CFEqual(obj,target)):focus=e
@@ -286,13 +299,34 @@ class MacWorker:
         with self.lock:
             try:return fn(),True
             except Exception:return None,False
-    def target(self,el,expected_hwnd):
+    def target(self,el,expected_hwnd,allow_dialog=False):
         snap=self.observe_fresh()
-        if not snap or snap.foreground_hwnd!=expected_hwnd or snap.foreground_title!=el.window_title or snap.dialogs:return None
+        if not snap or snap.foreground_hwnd!=expected_hwnd or snap.foreground_title!=el.window_title or (snap.dialogs and not allow_dialog):return None
         matches=[(e,ref) for e,ref in self.pairs if (e.name,e.role,e.bbox,e.stable_id)==(el.name,el.role,el.bbox,el.stable_id)
                  and e.states.get("enabled") and not e.states.get("protected") and not e.states.get("offscreen")]
         return matches[0] if len(matches)==1 else None
     def stop(self):pass
+
+def attention_key():
+    """Cheap current-tab identity; content revision is checked independently."""
+    w,root,ref=_frontref()
+    if not w:return None
+    end=time.monotonic()+.22
+    tabs=[];stack=[(ref,0)];seen=0
+    while stack and seen<65 and time.monotonic()<end:
+        obj,depth=stack.pop();seen+=1
+        role=str(ax_get(obj,"AXRole",""))
+        if role in ("AXWebArea","AXTextArea","AXDocument"):continue
+        if role in ("AXTab","AXRadioButton") and ax_get(obj,"AXSelected",False):
+            tabs.append(str(ax_get(obj,"AXTitle","") or ax_get(obj,"AXDescription","")))
+        if depth<6:
+            children=ax_get(obj,"AXVisibleChildren") or ax_get(obj,"AXChildren",()) or ()
+            stack.extend((child,depth+1) for child in reversed(list(children)[:25]))
+    return (w.hwnd,w.app,w.title,tuple(sorted(tabs)))
+
+def same_attention(a,b):
+    """An unknown selected tab is not a different tab; content hash is the fallback."""
+    return bool(a and b and a[:3]==b[:3] and (not a[3] or not b[3] or a[3]==b[3]))
 
 def _doc_tree(ref,limit,max_chars=60000):
     values=[];stack=[ref];count=0;seen=set();start=time.monotonic()
@@ -322,13 +356,31 @@ def document_text(max_chars=60000):
             if b[2]>b[0] and b[3]>b[1]:web.append(obj)
             continue
         if role=="AXTextArea":edits.append(obj)
-        stack.extend(reversed(list(ax_get(obj,"AXChildren",()) or ())[:100]))
+        stack.extend(reversed(list(ax_get(obj,"AXVisibleChildren") or ax_get(obj,"AXChildren",()) or ())[:100]))
     if len(web)>1:return w.title,""
     if len(web)==1:body=_doc_tree(web[0],1200,max_chars)
     elif len(edits)==1:body=_doc_tree(edits[0],100,max_chars)
     else:body=_doc_tree(ref,350,max_chars)
     after=foreground()
     return (w.title,body) if after and (after.hwnd,after.app,after.title)==(w.hwnd,w.app,w.title) else ("","")
+
+def document_url():
+    """Read only the current visible browser's single AX web area URL."""
+    w,_,ref=_frontref()
+    if not w:return ""
+    stack=[ref];urls=[];count=0;end=time.monotonic()+.55
+    while stack and count<140 and time.monotonic()<end:
+        obj=stack.pop();count+=1
+        role=ax_get(obj,"AXRole","")
+        if role=="AXWebArea":
+            url=ax_get(obj,"AXURL",None)
+            if url:
+                try:urls.append(str(url.absoluteString()))
+                except Exception:urls.append(str(url))
+            continue
+        stack.extend(reversed(list(ax_get(obj,"AXVisibleChildren") or ax_get(obj,"AXChildren",()) or ())[:50]))
+    after=foreground()
+    return urls[0] if len(urls)==1 and after and (after.hwnd,after.title,after.app)==(w.hwnd,w.title,w.app) else ""
 
 def point_owned(hwnd,point):
     w=foreground()

@@ -83,50 +83,54 @@ class LocalRuntime:
                 return self._route
             self._terminate()
             from relay import inference_threads
-            port, key = self._port(), secrets.token_urlsafe(32)
             args = [
                 str(self.binary), "--model", str(self.root / MODEL), "--mmproj", str(self.root / PROJECTOR),
-                "--host", "127.0.0.1", "--port", str(port), "--alias", ALIAS,
+                "--host", "127.0.0.1", "--port", "0", "--alias", ALIAS,
                 "--ctx-size", "8192", "--threads", str(inference_threads()), "--parallel", "1",
                 "--n-gpu-layers", "0", "--no-mmproj-offload", "--no-webui", "--log-disable",
             ]
-            # Apple Silicon uses Metal by default; in virtual/headless CI or
-            # on Intel the exact same model can run on the CPU.
+            # Try Metal first on an Apple Silicon physical machine, then recover
+            # automatically to CPU if the GPU runtime cannot initialize.
+            use_metal=False
             if sys.platform=="darwin":
                 import platform
-                if platform.machine()=="arm64" and os.environ.get("RELAY_LOCAL_CPU_ONLY")!="1":
-                    index=args.index("--n-gpu-layers")
-                    args[index+1]="99"
-                    args.remove("--no-mmproj-offload")
-            env = dict(os.environ)
-            # Keep the key off the command line. Do not allow inherited server flags to
-            # expose another endpoint, load another model, or enable server tools.
+                use_metal=platform.machine()=="arm64" and os.environ.get("RELAY_LOCAL_CPU_ONLY")!="1"
+            env=dict(os.environ)
             for name in list(env):
                 if name.startswith("LLAMA_") or name.startswith("GGML_"):
-                    env.pop(name, None)
-            env["LLAMA_API_KEY"] = key
-            if getattr(sys, "frozen", False):
-                env["PATH"] = str(Path(sys.executable).parent / "_internal") + os.pathsep + env.get("PATH", "")
-            try:
-                self._proc = subprocess.Popen(
-                    args, cwd=str(self.binary.parent), env=env, stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-            except OSError:
-                log.warning("bundled inference runtime did not start")
-                return None
-            end = time.monotonic() + START_TIMEOUT
-            while time.monotonic() < end:
-                if self._closed.is_set() or (cancel and cancel.is_set()) or self._proc.poll() is not None:
-                    self._terminate()
-                    return None
-                if self._healthy(port, key):
-                    self._route = Route("bundled-local", f"http://127.0.0.1:{port}/v1", key,
-                                        ALIAS, timeout=90.0, ttft_hint=5.0)
-                    return self._route
-                self._closed.wait(.25)
-            self._terminate()
+                    env.pop(name,None)
+            if getattr(sys,"frozen",False):
+                env["PATH"]=str(Path(sys.executable).parent/"_internal")+os.pathsep+env.get("PATH","")
+            for metal in ((True,False) if use_metal else (False,)):
+                if self._closed.is_set() or (cancel and cancel.is_set()):return None
+                launch=list(args)
+                if metal:
+                    launch[launch.index("--n-gpu-layers")+1]="99"
+                    launch.remove("--no-mmproj-offload")
+                # A new isolated port/key on a retry ensures no stale health
+                # response from the failed process is ever accepted.
+                port,key=self._port(),secrets.token_urlsafe(32)
+                launch[launch.index("--port")+1]=str(port)
+                env["LLAMA_API_KEY"]=key
+                try:
+                    self._proc=subprocess.Popen(launch,cwd=str(self.binary.parent),env=dict(env),
+                        stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                        creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+                except OSError:
+                    log.warning("bundled inference runtime did not start")
+                    continue
+                end=time.monotonic()+(min(40,START_TIMEOUT) if metal else START_TIMEOUT)
+                while time.monotonic()<end:
+                    if self._closed.is_set() or (cancel and cancel.is_set()):
+                        self._terminate();return None
+                    if self._proc.poll() is not None:break
+                    if self._healthy(port,key):
+                        self._route=Route("bundled-local",f"http://127.0.0.1:{port}/v1",key,ALIAS,
+                                          timeout=90.0,ttft_hint=1.5 if metal else 5.0)
+                        return self._route
+                    self._closed.wait(.25)
+                self._terminate()
+                if metal:log.warning("Metal initialization unavailable; retrying the private CPU runtime")
             log.warning("bundled model did not become ready in time")
             return None
         finally:
