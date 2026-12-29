@@ -1,0 +1,40 @@
+name: Windows v0.9.0 independent dialogue and recovery QA
+on:
+  push:
+    branches: [relay-dialogue-qa]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dialogue:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install exact released source dependencies and offline models
+        shell: pwsh
+        run: |
+          python -m pip install -r packaging/requirements.lock
+          python -m pip install -e ".[dev,voice,percept,daily]"
+          python -m relay --setup-models
+          if ($LASTEXITCODE -ne 0) { throw "Speech models failed" }
+          python packaging/fetch_local_ai.py
+          if ($LASTEXITCODE -ne 0) { throw "AI models failed" }
+      - name: Test actual STT, generated answer, follow-up and stop
+        shell: pwsh
+        run: |
+          $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-dialogue-qa"
+          $env:RELAY_BENCHMARK_DISPOSABLE = "1"
+          $env:RELAY_OFFLINE = "1"
+          $env:HTTP_PROXY = "http://127.0.0.1:9"
+          $env:HTTPS_PROXY = "http://127.0.0.1:9"
+          python packaging/voice_dialogue_qa.py
+          if ($LASTEXITCODE -ne 0) { throw "Dialogue QA did not fully pass" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voice-dialogue-results
+          path: VOICE_DIALOGUE_RESULTS.json
