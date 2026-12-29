@@ -274,6 +274,27 @@ def run(report_path):
                  invalidation_ms=round((invalidated-changed_at)*1000,1) if cleared else None,
                  old_parts_started_after_grace=len(stale_after),
                  old_read_started=bool(old_started),reading_events=[e for e in reading_events if e["at"]>=old],recent_output=[{"category":e[1],"text":e[2]} for e in oracle.started(after=old)])
+            # Actual acoustic toggle on the same disposable foreground page.
+            # Explicit blind-mode OFF must flush the current reading and prevent
+            # unsolicited old speech, without disabling future voice commands.
+            session.set_accessibility_mode(True);q.wait_idle(5);q.interrupt()
+            before=command("Read the page.")
+            current=wait_for(lambda:[e for e in oracle.started("reader",before) if "mountain" in e[2].lower()],12)
+            changed=command("Blind mode off.")
+            confirmed=wait_for(lambda:not session.accessibility_mode,8)
+            q.wait_idle(5)
+            stale_reader=[e for e in oracle.started("reader",changed+.9)]
+            all_stopped=not session.reader.reading and not session.reader.has_content
+            off_heard=heard[-1] if heard else ""
+            on=command("Blind mode on.")
+            enabled=wait_for(lambda:session.accessibility_mode,8)
+            q.wait_idle(5)
+            next_read=command("Read the page.")
+            again=wait_for(lambda:[e for e in oracle.started("reader",next_read) if "mountain" in e[2].lower()],12)
+            task("voice_blind_mode_toggle",bool(current and confirmed and all_stopped and not stale_reader and enabled and again and oracle.peak==1),
+                off_heard=off_heard,enabled_again=bool(enabled),current_content_resumed=bool(again),
+                stale_chunks=len(stale_reader),max_players=oracle.peak,off_cleared_reader=all_stopped)
+            session.stop_speaking()
             if dispatcher:dispatcher.stop();dispatcher=None
             if session:session.close();session=None
             if browser and browser.poll() is None:
@@ -313,3 +334,4 @@ def run(report_path):
         if not report["attempted"]:report["status"]="unavailable"
         Path(report_path).write_text(json.dumps(report,indent=2),encoding="utf-8")
         print("ACCESSIBILITY_BENCHMARK",json.dumps(report),flush=True)
+

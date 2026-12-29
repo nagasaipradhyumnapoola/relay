@@ -1,0 +1,36 @@
+name: Windows voice blind-mode toggle native QA
+on:
+  push:
+    branches: [relay-voice-toggle-qa]
+permissions:
+  contents: read
+jobs:
+  toggle:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install real speech models and exact version sources
+        shell: pwsh
+        run: |
+          python -m pip install -r packaging/requirements.lock
+          python -m pip install -e ".[dev,voice,percept,daily]"
+          python -m relay --setup-models
+          if ($LASTEXITCODE -ne 0) { throw "Speech models failed" }
+      - name: Native acoustic blind-mode toggle
+        shell: pwsh
+        run: |
+          $env:RELAY_DATA_DIR = "$env:RUNNER_TEMP/relay-toggle-qa"
+          $env:RELAY_BENCHMARK_DISPOSABLE = "1"
+          $env:RELAY_OFFLINE = "1"
+          python -m relay --accessibility-benchmark TOGGLE_RESULTS.json
+          $report = Get-Content TOGGLE_RESULTS.json -Raw | ConvertFrom-Json
+          if ($report.passed -ne 8 -or $report.attempted -ne 8) { throw "All eight acceptance checks must pass" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: blind-mode-voice-toggle
+          path: TOGGLE_RESULTS.json
