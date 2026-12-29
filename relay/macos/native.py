@@ -124,6 +124,11 @@ def _frontref():
     if int(f.processIdentifier())==os.getpid():return None,None,None
     root=_app(int(f.processIdentifier()))
     ref=ax_get(root,"AXFocusedWindow") or ax_get(root,"AXMainWindow")
+    if ref is None:
+        # A few native apps expose their only current window but omit the
+        # focused/main attributes until keyboard focus reaches a control.
+        refs=[x for x in (ax_get(root,"AXWindows",()) or ()) if not ax_get(x,"AXMinimized",False)]
+        if len(refs)==1:ref=refs[0]
     if ref is None:return None,root,None
     return _match_window(f,ref,_cg()),root,ref
 
@@ -229,7 +234,12 @@ def _walk(window,root,ref,limit=360,seconds=2.2):
         if len(path)>24:continue
         role=str(ax_get(obj,"AXRole",""))
         if role in ("AXSheet","AXDialog"):
-            dialogs.append(Dialog(str(ax_get(obj,"AXTitle","Dialog"))))
+            children=list(ax_get(obj,"AXChildren",()) or ());buttons=[]
+            for child in children[:50]:
+                if ax_get(child,"AXRole","")=="AXButton":
+                    label=_label(child,"Button")
+                    if label:buttons.append(label)
+            dialogs.append(Dialog(str(ax_get(obj,"AXTitle","Dialog") or "Dialog"),tuple(buttons)))
         if role not in ("AXWindow","AXGroup","AXScrollArea","AXToolbar","AXLayoutArea","AXSplitGroup","AXUnknown","AXMenuBar"):
             e=_element(obj,window,path,n,role)
             if e and (e.name or e.value or e.role in EDITABLE):
@@ -289,9 +299,9 @@ class MacWorker:
         with self.lock:
             try:return fn(),True
             except Exception:return None,False
-    def target(self,el,expected_hwnd):
+    def target(self,el,expected_hwnd,allow_dialog=False):
         snap=self.observe_fresh()
-        if not snap or snap.foreground_hwnd!=expected_hwnd or snap.foreground_title!=el.window_title or snap.dialogs:return None
+        if not snap or snap.foreground_hwnd!=expected_hwnd or snap.foreground_title!=el.window_title or (snap.dialogs and not allow_dialog):return None
         matches=[(e,ref) for e,ref in self.pairs if (e.name,e.role,e.bbox,e.stable_id)==(el.name,el.role,el.bbox,el.stable_id)
                  and e.states.get("enabled") and not e.states.get("protected") and not e.states.get("offscreen")]
         return matches[0] if len(matches)==1 else None

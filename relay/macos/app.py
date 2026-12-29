@@ -137,12 +137,15 @@ def selftest(path):
 def main(argv=None):
     if sys.platform!="darwin":return 2
     parser=argparse.ArgumentParser()
-    parser.add_argument("--mac-selftest");parser.add_argument("--mac-menu-smoke");parser.add_argument("--version",action="store_true")
+    parser.add_argument("--mac-selftest");parser.add_argument("--mac-menu-smoke");parser.add_argument("--mac-live-benchmark");parser.add_argument("--version",action="store_true")
     args=parser.parse_args(argv)
     if args.version:
         from relay.macos import __version__
         print(__version__);return 0
     if args.mac_selftest:return selftest(args.mac_selftest)
+    if args.mac_live_benchmark:
+        from relay.macos.live_benchmark import run
+        return run(args.mac_live_benchmark)
     import rumps
     from AppKit import NSEvent,NSEventMaskKeyDown,NSEventMaskKeyUp,NSEventModifierFlagControl,NSEventModifierFlagShift
     from relay.diagnostics import setup_logging
@@ -219,6 +222,7 @@ def main(argv=None):
     def sync_menu(timer):
         app.blind.state=int(session.accessibility_mode)
         app.headphones.state=int(voice.headphones)
+        if getattr(session,"_quit_requested",False):app.quit(None)
     @rumps.timer(1)
     def boot(timer):
         timer.stop()

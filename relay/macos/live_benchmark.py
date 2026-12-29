@@ -63,18 +63,33 @@ def run(report_path):
             try:return json.loads((root/(mode+".json")).read_text())
             except Exception:return {}
         def launch(mode,phrase="Observatory lantern shines over a violet meadow."):
-            exe=Path("mac-fixtures")/(mode+".app")/"Contents"/"MacOS"/"RelayQA"
-            proc=subprocess.Popen([str(exe.resolve()),mode,str(root/(mode+".json")),phrase],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-            processes.append(proc)
-            if not wait_for(lambda:bool(read(mode)) or (root/(mode+".json")).exists(),8):
+            from AppKit import NSRunningApplication
+            app=(Path("mac-fixtures")/(mode+".app")).resolve()
+            bundle="com.relay.qa."+mode
+            subprocess.run(["/usr/bin/open","-n","-a",str(app),"--args",mode,str(root/(mode+".json")),phrase],check=True,timeout=10)
+            if not wait_for(lambda:(root/(mode+".json")).exists(),10):
                 raise RuntimeError("Fixture did not create oracle")
             def focus():
                 w=native.foreground()
                 return w and w.title=="Relay QA "+mode.title()
-            if not wait_for(focus,6):
+            def activate_fixture():
+                apps=list(NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle) or ())
+                for running in apps:
+                    if running not in processes:processes.append(running)
+                    running.activateWithOptions_(3)
                 wins=[w for w in native.list_windows() if w.title=="Relay QA "+mode.title()]
-                if len(wins)!=1 or not native.activate(wins[0].hwnd):raise RuntimeError("Fixture foreground unavailable")
-            return proc
+                if len(wins)==1:native.activate(wins[0].hwnd)
+                return focus()
+            if not wait_for(activate_fixture,12):
+                front=native._front()
+                current={"front":native._bundle(front) if front else None,
+                         "foreground":str(native.foreground()),
+                         "windows":[(w.title,w.app,w.hwnd) for w in native.list_windows()][:12],
+                         "fixture_apps":[(str(a.localizedName()),str(a.bundleIdentifier()),int(a.activationPolicy())) for a in native._running() if "Relay QA" in str(a.localizedName())],
+                         "cg_windows":[(x.get("kCGWindowOwnerName"),x.get("kCGWindowName"),x.get("kCGWindowLayer")) for x in native._cg()[:12]]}
+                print("FIXTURE_FOREGROUND_DIAGNOSTICS",json.dumps(current,default=str),flush=True)
+                raise RuntimeError("Fixture foreground unavailable")
+            return True
         def cross():
             phrase="Observatory lantern shines over a violet meadow."
             launch("editor");launch("source",phrase)
@@ -126,7 +141,8 @@ def run(report_path):
         finally:
             session.close()
             for p in processes:
-                if p.poll() is None:p.terminate()
+                try:p.terminate()
+                except Exception:pass
     report["passed"]=sum(t["status"]=="passed" for t in report["tasks"])
     report["attempted"]=len(report["tasks"]);report["status"]="passed" if report["passed"]==report["attempted"] else "failed"
     Path(report_path).write_text(json.dumps(report,indent=2));print(json.dumps(report),flush=True)

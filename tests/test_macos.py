@@ -169,3 +169,22 @@ def test_optional_provider_never_receives_visual_pixels():
     assert agent._decide(Frame.build(snap(element()),goal),None)["action"]=="report"
     remote.stream.assert_not_called()
     assert isinstance(local.stream.call_args.args[0][-1]["content"],list)
+
+def test_metal_failure_automatically_recovers_cpu(monkeypatch,tmp_path):
+    import sys,platform
+    from relay.llm import local
+    runtime=local.LocalRuntime(tmp_path)
+    monkeypatch.setattr(runtime,"available",lambda:True)
+    monkeypatch.setattr(sys,"platform","darwin")
+    monkeypatch.setattr(platform,"machine",lambda:"arm64")
+    monkeypatch.delenv("RELAY_LOCAL_CPU_ONLY",raising=False)
+    gpu=Mock();gpu.poll.return_value=1
+    cpu=Mock();cpu.poll.return_value=None
+    popen=Mock(side_effect=[gpu,cpu]);monkeypatch.setattr(local.subprocess,"Popen",popen)
+    monkeypatch.setattr(runtime,"_healthy",lambda *_:True)
+    route=runtime.start()
+    assert route and popen.call_count==2
+    first=popen.call_args_list[0].args[0];second=popen.call_args_list[1].args[0]
+    assert first[first.index("--n-gpu-layers")+1]=="99"
+    assert second[second.index("--n-gpu-layers")+1]=="0"
+    runtime.close()

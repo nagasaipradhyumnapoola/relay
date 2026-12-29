@@ -222,6 +222,27 @@ class MacSession:
                 if self.cancel.wait(.13):break
         except Exception:pass
         self._step_failed=True;return []
+    def _dismiss_dialog(self,raw):
+        m=re.fullmatch(r"(?:click|press|choose)\s+(?:the\s+)?(cancel|not now|later|back)(?:\s+button)?",raw,re.I)
+        if not m:return False
+        snap=self.worker.observe_fresh()
+        if not snap or not snap.dialogs:return False
+        label=m[1].casefold()
+        buttons=[e for e in snap.elements if e.role=="Button" and e.name.casefold()==label and not _protected(e)]
+        if len(buttons)!=1:
+            self.say("That exact dialog button is not uniquely available.");return True
+        target=buttons[0]
+        from relay.safety import Action
+        dec=self.engine.classify(Action("invoke",target_app=snap.foreground_app,target_label=target.name,target_role=target.role))
+        if not dec.allowed or dec.requires_confirmation or self.emergency.is_engaged:return True
+        pair=self.worker.target(target,snap.foreground_hwnd,allow_dialog=True)
+        if not pair or self.emergency.is_engaged:
+            self.say("The dialog changed. No button was clicked.");return True
+        result=n.ax_act(pair[1],"AXPress")
+        new=self.worker.observe_fresh()
+        if result and new and not new.dialogs:self.say("The dialog closed.")
+        else:self.say("I could not independently verify the dismissal.")
+        return True
     def _native(self,text):
         if text.startswith(("open ","switch to ")):
             arg=re.sub(r"^(?:open|switch to)\s+","",text,flags=re.I).strip()
@@ -353,6 +374,9 @@ class MacSession:
             if body:self._talk("Summarize the active document briefly.",page=body)
             else:self.say("No unambiguous current document is readable.")
             return []
+        if intent.kind==Kind.QUIT:
+            self._quit_requested=True
+            self.stop_speaking();self.cancel.set();return []
         if intent.kind==Kind.HELP:
             self.say("Say Relay, then read the page, describe screen, list links, click a named control, or tell me a multi-step computer task. Say blind mode on or off, stop speaking, cancel computer task, or resume computer task. Ask me questions naturally.")
             return []
@@ -408,6 +432,7 @@ class MacSession:
                 self.reader.step(1 if intent.kind==Kind.READ_NEXT else -1)
             else:self.say("The active document changed. Say read the page.")
             return []
+        if self._dismiss_dialog(raw):return []
         # A standalone installed-app launch is possible even with no open window.
         from relay.agent.fastpath import compile_steps
         simple=compile_steps(raw)
