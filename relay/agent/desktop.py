@@ -465,6 +465,11 @@ class DesktopAgent:
                 pass
         return Frame.build(snap, goal, names, ocr, windows, previous)
 
+    def _private_perception(self):
+        """Native/local visual skills stay available with an optional text provider."""
+        return bool(getattr(self.s,"uses_local_ai",lambda:False)() or
+                    getattr(self.s,"local_perception_available",lambda:False)())
+
     def _decide(self, frame, previous):
         messages = [{"role":"system","content":PROMPT}, {"role":"user","content":json.dumps({
             "goal": self.task.goal,
@@ -477,7 +482,8 @@ class DesktopAgent:
         }, ensure_ascii=False,separators=(",",":"))}]
         router = self.s.assistant.router
         local = bool(getattr(self.s, "uses_local_ai", lambda: False)())
-        transfer=parse_transfer(self.task.goal,self._editor_aliases) if local else None
+        private=self._private_perception()
+        transfer=parse_transfer(self.task.goal,self._editor_aliases) if private else None
         if transfer:
             next_action=action_for(transfer,frame,self.task.workspace,self.task.receipts)
             if next_action:
@@ -499,13 +505,24 @@ class DesktopAgent:
         if not self.task.receipts and len(steps)==1 and steps[0].action=="switch_title":
             result=ground(steps[0],frame)
             return result or {"action":"ask","message":"The exact window is not uniquely available."}
-        if local and (self._force_visual or visual_goal or not frame.controls or
+        if private and (self._force_visual or visual_goal or not frame.controls or
                       any(e.provenance == "ocr" for e in frame.controls.values())):
             from relay.perception.vision import capture_frame
-            self._visual_frame = (self._visual_provider or capture_frame)(frame.snapshot)
+            capture = self._visual_provider or capture_frame
+            self._visual_frame = capture(frame.snapshot)
+            # A compositor may briefly expose no pixels during a page transition.
+            # Retry observation, never input, and stay bound to the same scope.
+            if self._visual_frame is None and not self._visual_provider:
+                for _ in range(3):
+                    if self.s.cancel.wait(.20):raise InterruptedError
+                    self._visual_frame=capture(frame.snapshot)
+                    if self._visual_frame is not None:break
             # Explicit color/shape targets can be grounded in milliseconds.
             # Never infer a direct click from a complex or multi-stage goal.
             target=direct_target(self.task.goal)
+            if target and self._visual_frame is None:
+                self._trusted_question="I couldn't obtain a usable current-window image. Bring the target into view and resume; I won't guess a location."
+                return {"action":"ask","message":"No current pixels"}
             if target and self._visual_frame and not self.task.receipts:
                 action,grounding=locate(self._visual_frame,target,detailed=True)
                 if grounding=="ambiguous":
@@ -518,7 +535,13 @@ class DesktopAgent:
                     self.task.visual_groundings=getattr(self.task,"visual_groundings",0)+1
                     return action
             image = self._visual_frame.data_url() if self._visual_frame else None
-            if image:
+            if image and not local:
+                # Never add pixels to the optional external provider's request.
+                private_router=getattr(self.s,"private_router",lambda:None)()
+                if private_router:
+                    router=private_router;local=True
+                else:image=None
+            if image and local:
                 self._vision_observed = True
                 messages[-1]["content"] = [
                     {"type":"text", "text": messages[-1]["content"]},
@@ -613,7 +636,7 @@ class DesktopAgent:
 
     def _transfer_authorized(self):
         exact=bool(getattr(self.task,"exact_steps",()) and self.task.exact_steps[0].action=="capture_selection")
-        return bool((exact or getattr(self.s,"uses_local_ai",lambda:False)()) and re.search(
+        return bool((exact or self._private_perception()) and re.search(
             r"\b(?:copy|transfer|paste|extract|collect|capture|move text|write.*(?:into|to)|put.*(?:into|in))\b",self.task.goal,re.I))
 
     def _capture(self,a,frame):
@@ -720,7 +743,7 @@ class DesktopAgent:
     def _visual_click(self,a,frame):
         from relay.perception.vision import capture_frame, point_owned
         visual=self._visual_frame
-        if (not getattr(self.s,"uses_local_ai",lambda:False)() or not self._vision_observed or not visual or
+        if (not self._private_perception() or not self._vision_observed or not visual or
                 not visual.point(a["x"],a["y"]) or frame.snapshot.dialogs or _protected(frame.snapshot.focus)):
             return Receipt("visual_click","stale","No current local visual frame for this point.")
         label=a["label"]
@@ -886,7 +909,7 @@ class DesktopAgent:
             if not old:
                 return Receipt(op, "stale", "Control ID was not in the observation.")
             if old.provenance != "uia":
-                if op == "click" and getattr(self.s, "uses_local_ai", lambda: False)() and hasattr(self.s, "ask_phrase"):
+                if op == "click" and self._private_perception() and hasattr(self.s, "ask_phrase"):
                     decision = self.s.engine.classify(Action("invoke", target_label=old.name,
                         target_role=old.role, target_app=frame.snapshot.foreground_app))
                     if decision.allowed and not decision.requires_confirmation and not _protected(old):
@@ -1039,7 +1062,7 @@ class DesktopAgent:
                     break
                 op = a["action"]
                 if op == "inspect":
-                    if getattr(self.s, "uses_local_ai", lambda: False)() and not self._vision_observed and not any(r.action=="inspect" for r in t.receipts[-2:]):
+                    if self._private_perception() and not self._vision_observed and not any(r.action=="inspect" for r in t.receipts[-2:]):
                         self._force_visual = True
                         t.receipts.append(Receipt("inspect","observed","Requested a fresh local visual observation."))
                         previous = frame
@@ -1047,7 +1070,7 @@ class DesktopAgent:
                     self._state("waiting", "Visual observation is not available or is insufficient. Please give a direct voice command.")
                     break
                 if op == "report":
-                    if self._vision_observed and getattr(self.s, "uses_local_ai", lambda: False)() and re.search(r"\b(?:describe|read|explain|identify|what)\b", t.goal, re.I):
+                    if self._vision_observed and self._private_perception() and re.search(r"\b(?:describe|read|explain|identify|what)\b", t.goal, re.I):
                         report = _safe_text(a["text"], 450)
                         self._state("finished", "Visual AI description, which may contain errors: " + report)
                     else:

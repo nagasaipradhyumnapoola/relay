@@ -41,17 +41,27 @@ class MacTTS:
             return np.asarray(audio,dtype=np.float32),rate
 
 class LazyRouter:
+    """Try the explicitly configured provider, then recover locally before output."""
     def __init__(self,runtime,session):
         self.runtime=runtime;self.session=session;self.router=None;self.route=None
     def stream(self,messages,**kw):
-        if self.session.external_route:
-            route=self.session.external_route
-        else:
-            route=self.runtime.start(cancel=kw.get("cancel"))
+        route=self.session.external_route
+        if not route:route=self.runtime.start(cancel=kw.get("cancel"))
         if not route:raise NoRoute("Bundled local model is not ready")
         if self.route is not route:
-            self.route=route;self.router=Router([route],first_token_timeout=75)
-        yield from self.router.stream(messages,**kw)
+            self.route=route;self.router=Router([route],first_token_timeout=45 if self.session.external_route is route else 75)
+        yielded=False
+        try:
+            for token in self.router.stream(messages,**kw):
+                yielded=True;yield token
+            return
+        except Exception:
+            if yielded or self.session.external_route is not route or (kw.get("cancel") and kw["cancel"].is_set()):raise
+        # No partial remote response has been spoken or executed. Recover only
+        # to the process-owned local model, never from private local to cloud.
+        fallback=self.runtime.start(cancel=kw.get("cancel"))
+        if not fallback:raise NoRoute("Optional provider and local fallback unavailable")
+        yield from Router([fallback],first_token_timeout=75).stream(messages,**kw)
 
 class MacSession:
     platform_name="macos"
@@ -102,6 +112,14 @@ class MacSession:
     def screen_scope(self):
         w=n.foreground();return (w.hwnd,w.app,w.title) if w else None
     def uses_local_ai(self):return self.external_route is None
+    def local_perception_available(self):return self.local_runtime.available()
+    def private_router(self):
+        route=self.local_runtime.start(cancel=self.cancel)
+        if not route:return None
+        cached=getattr(self,"_private_route",None)
+        if cached is None or cached[0] is not route:
+            self._private_route=(route,Router([route],first_token_timeout=75))
+        return self._private_route[1]
     def warm(self):
         threading.Thread(target=lambda:self.local_runtime.start(),daemon=True,name="mac-local-ai-warm").start()
     def _part(self,text,done):
@@ -139,18 +157,21 @@ class MacSession:
     def _read(self):
         scope=self.screen_scope()
         if not scope:return self.say("No readable foreground window. Grant Accessibility permission and try again.")
+        attention=n.attention_key()
         title,body=n.document_text()
-        if not body:return self.say("The current window has no unambiguous readable text.")
+        if not body or not attention:return self.say("The current window has no unambiguous readable text.")
         # Confirm exact current content, not transient AX proxy IDs.
         for _ in range(2):
             _,new=n.document_text()
-            if self.screen_scope()!=scope:return self.say("Window changed. Say read the page again.")
+            if self.screen_scope()!=scope or not n.same_attention(attention,n.attention_key()):return self.say("Window changed. Say read the page again.")
             if new and content_revision(new)==content_revision(body):break
             if new:body=new
         else:return self.say("The document is changing. Please try again.")
         self._invalidate_screen_reading()
         self._reading_scope=scope;self._revision=content_revision(body);self._watch=threading.Event()
-        self._reading_attention=n.attention_key()
+        self._reading_attention=attention
+        if not n.same_attention(attention,n.attention_key()):
+            self._invalidate_screen_reading(reason="attention_changed_before_queue");return
         self.reader.load(body,title=title);self.reader.read_all(intro=False)
         watch=self._watch
         def monitor():

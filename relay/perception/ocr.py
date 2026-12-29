@@ -101,7 +101,7 @@ def _capture_window_printwindow(hwnd: int):
         _gdi32.DeleteDC(hdc_mem)
         _user32.ReleaseDC(0, hdc_screen)
 
-        if lines != h:
+        if not res or lines != h:
             return None
         return Image.frombuffer("RGBA", (w, h), buf, "raw", "BGRA", 0, 1).convert("RGB")
     except Exception as e:

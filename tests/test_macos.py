@@ -126,3 +126,46 @@ def test_streamed_conversation_cancellation_and_history():
     validity=s.speech.say.call_args.kwargs["valid"]
     s._answer_cancel.set()
     assert not validity()
+
+def test_optional_provider_failure_recovers_locally_before_any_output(monkeypatch):
+    from relay.macos import session as mac
+    external=object();local=object()
+    class Router:
+        def __init__(self,routes,**kwargs):self.route=routes[0]
+        def stream(self,messages,**kwargs):
+            if self.route is external:raise RuntimeError("offline")
+            yield "Recovered with local AI."
+    monkeypatch.setattr(mac,"Router",Router)
+    router=mac.LazyRouter(NS(start=lambda **_:local),NS(external_route=external))
+    assert list(router.stream([{"role":"user","content":"hello"}]))==["Recovered with local AI."]
+
+def test_optional_provider_partial_answer_not_spliced(monkeypatch):
+    import pytest
+    from relay.macos import session as mac
+    external=object();runtime=Mock()
+    class Router:
+        def __init__(self,routes,**kwargs):pass
+        def stream(self,messages,**kwargs):
+            yield "Partial answer"
+            raise RuntimeError("network lost")
+    monkeypatch.setattr(mac,"Router",Router)
+    router=mac.LazyRouter(runtime,NS(external_route=external))
+    stream=router.stream([])
+    assert next(stream)=="Partial answer"
+    with pytest.raises(RuntimeError):next(stream)
+    runtime.start.assert_not_called()
+
+def test_optional_provider_never_receives_visual_pixels():
+    from PIL import Image
+    from relay.perception.vision import VisualFrame
+    local=Mock();remote=Mock()
+    local.stream.return_value=iter(['{"action":"report","text":"A blue panel."}'])
+    s=NS(assistant=NS(router=remote),cancel=threading.Event(),uses_local_ai=lambda:False,
+         local_perception_available=lambda:True,private_router=lambda:local)
+    img=VisualFrame(101,"com.example.reader","Article",(0,0,200,200),Image.new("RGB",(200,200),"blue"),0)
+    agent=DesktopAgent(s,visual_provider=lambda _:img)
+    goal="Describe the image on screen visually"
+    agent.task=Task(goal)
+    assert agent._decide(Frame.build(snap(element()),goal),None)["action"]=="report"
+    remote.stream.assert_not_called()
+    assert isinstance(local.stream.call_args.args[0][-1]["content"],list)
