@@ -54,13 +54,14 @@ def narration_retry_direction(text):
     from relay.intent import Kind, parse
     if parse(text).kind == Kind.AUTO_NARRATION:
         return None
-    match=re.fullmatch(r"screen ([a-z]+) (on|off)",key(text))
+    match=re.fullmatch(r"screen ([a-z]+(?: [a-z]+){0,2}) (on|off)",key(text))
     if not match:
         return None
-    word,direction=match.groups()
-    if word in {"rotation","orientation","recording","sharing","reader","protection","vibration"}:
-        return None
-    if SequenceMatcher(None,word,"narration").ratio() < .62:
+    words,direction=match.groups()
+    # Preserve other legitimate screen settings. Unknown short phonetic
+    # variants such as "the ratio" can request a second decoder pass, but
+    # they never execute an action without an exact alternate transcript.
+    if set(words.split()) & {"rotation","orientation","recording","sharing","reader","protection","vibration","lock","brightness","timeout","mirroring","display","privacy","record","share"}:
         return None
     return direction
 

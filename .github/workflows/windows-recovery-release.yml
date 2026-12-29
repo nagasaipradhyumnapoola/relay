@@ -1,4 +1,4 @@
-name: Publish Windows installer with recognition recovery
+name: Publish Windows installer with complete recognition recovery
 on:
   workflow_dispatch:
   push:
@@ -8,7 +8,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: relay-windows-release
+  group: relay-windows-recognition-final
   cancel-in-progress: false
 jobs:
   release:

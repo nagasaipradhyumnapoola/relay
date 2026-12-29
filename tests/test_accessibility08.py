@@ -275,6 +275,8 @@ def test_windows_auto_narration_persisted_independently():
 def test_narration_retry_requires_confirmed_setting_and_direction():
     from relay.audio.navigation import narration_retry_direction,exact_narration_retry
     assert narration_retry_direction("screen eration off.")=="off"
+    assert narration_retry_direction("Screen the ratio on.")=="on"
+    assert narration_retry_direction("screen recording on")==None
     assert narration_retry_direction("screen rotation off")==None
     assert narration_retry_direction("screen narration off")==None
     assert exact_narration_retry("screen narration off.","off")=="screen narration off."
