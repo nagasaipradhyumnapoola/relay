@@ -291,3 +291,8 @@ https://github.com/nagasaipradhyumnapoola/relay/releases/tag/mac-intel-v0.9.2
 ### Supplemental Mac voice-toggle regression
 
 The isolated Intel source run passed 18 native adapter regressions and all seven live cases. Its real speech recognizer heard “Blind mode off”, “Blind mode on” and “Read the page”; the reader cleared, current content resumed, and zero stale chunks or overlapping output were observed. Current document cancellation measured 88 ms in this supplementary timed-sink run. The release package itself passed the separate native menu toggle and six live cases. Source evidence: https://github.com/nagasaipradhyumnapoola/relay/actions/runs/52475687743 .
+
+
+### Published Apple Silicon Mac 0.9.2
+
+The Apple Silicon package passed offline speech/model/AX and native menu checks, all 6 independent native desktop cases and 3 dialogue cases. Cross-app transfer: 2.08 s; sorting: 1.0 s; visual click: 1.92 s; two-stage native navigation: 0.77 s; stale-target recovery: 1.0 s; old-document speech cancellation: 242 ms. Warm contextual reply: 1.625 s; first answer: 3.439 s. No stale chunks or overlapping Relay audio in these tests. CPU-only model reasoning still took 42.818 seconds for the two synthetic model-only steps. Scope is hosted native fixture and timed PCM, not a blind-user study or frontier parity. https://github.com/nagasaipradhyumnapoola/relay/releases/tag/mac-v0.9.2
